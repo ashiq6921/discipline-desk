@@ -706,10 +706,45 @@
     broker: { volume_step: "0.01", min_lots: "0.01" },
   };
 
+  // ---------- pre-trade checklist (confluence) ----------------------------------------------------------
+  // The owner's list, taken from a teacher's confluence method. UNPROVEN: the 10% weights are the owner's own choice,
+  // and the journal (40+ trades) is what should show which checks actually matter. Warn-only, it never blocks anything.
+  // {t} becomes bullish/bearish and {hs} becomes (inverse) head and shoulders, so one list serves both buys and sells.
+  const CHECKLIST_MAX = 130;
+  const CHECKLIST = [
+    { id: "w_trend", group: "Trend", text: "Weekly is {t}, with the trade", pct: 10 },
+    { id: "d_trend", group: "Trend", text: "Daily is {t}, with the trade", pct: 10 },
+    { id: "h4_trend", group: "Trend", text: "4h is {t}, with the trade", pct: 10 },
+    { id: "d_aoi", group: "Location", text: "Entry is at a daily area of interest", pct: 10 },
+    { id: "ema_d4", group: "Location", text: "Price is rejecting the daily or 4h EMA", pct: 10 },
+    { id: "h4_struct", group: "Location", text: "Price is rejecting a 4h structure level (HH/HL or LH/LL)", pct: 10 },
+    { id: "h4_candle", group: "Location", text: "4h rejection candle", pct: 10 },
+    { id: "h1_engulf", group: "1 hour trigger", text: "1h trend is {t} with a {t} engulfing candle", pct: 10 },
+    { id: "h1_hs", group: "1 hour trigger", text: "1h {hs}", pct: 10 },
+    { id: "h1_ema", group: "1 hour trigger", text: "Price is rejecting the 1h EMA", pct: 10 },
+    { id: "m30_engulf", group: "30 min trigger", text: "30m trend is {t} with a {t} engulfing candle", pct: 10 },
+    { id: "m30_hs", group: "30 min trigger", text: "30m {hs}", pct: 10 },
+    { id: "m30_ema", group: "30 min trigger", text: "Price is rejecting the 30m EMA", pct: 10 },
+  ];
+  /** The checklist worded for a buy or a sell. */
+  function checklistItems(direction) {
+    const sell = direction === SELL;
+    return CHECKLIST.map((c) => ({
+      id: c.id, group: c.group, pct: c.pct,
+      text: c.text.replace(/\{t\}/g, sell ? "bearish" : "bullish").replace("{hs}", sell ? "head and shoulders" : "inverse head and shoulders"),
+    }));
+  }
+  /** Percent ticked (ids not on the list are ignored), out of CHECKLIST_MAX. */
+  function checklistScore(ids) {
+    const set = new Set(ids || []);
+    return CHECKLIST.reduce((a, c) => a + (set.has(c.id) ? c.pct : 0), 0);
+  }
+
   root.Core = {
     num, plain, fixed, toNum, parsePair, pipSize, pipValuePerLot, calculatePosition, suggestStop,
     drawdownPct, allowedRiskPct, checkRules, localDay, dayStats, buildTrade, buildSimpleEntry, parseMoney, parseRatio, closeTrade, summarize, journalStats, dailyNet, notesToText, notesForStorage, imagePaths,
     typicalRange, stopCheck, pairCurrencies, forexFactoryDayUrl, upcomingEvents, newsWarnings, calendarAgeMin, pairRecord, lastTradesOnPair, currencyLegs, exposureCheck, TYPICAL_RANGES,
+    CHECKLIST, CHECKLIST_MAX, checklistItems, checklistScore,
     toCsv, makeZip, crc32, entriesToMarkdown, COLUMNS, DEFAULT_RULES, BUY, SELL,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = root.Core;

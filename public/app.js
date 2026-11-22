@@ -34,7 +34,7 @@
 
   const S = {
     rules: clone(Core.DEFAULT_RULES),
-    settings: { equity: "", dayStart: "", dayStartDate: "", learnings: [] }, learnEditing: false,
+    settings: { equity: "", dayStart: "", dayStartDate: "" }, checks: new Set(),
     trades: [], store: null, plan: null,
     saving: false, calendar: null, calendarError: "",
     chartMetric: "money", chartRange: "all", shotFile: null,
@@ -278,7 +278,7 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       if (!S.store) return;
-      S.store.saveSettings({ rules: S.rules, equity: S.settings.equity, dayStart: S.settings.dayStart, dayStartDate: S.settings.dayStartDate, learnings: S.settings.learnings })
+      S.store.saveSettings({ rules: S.rules, equity: S.settings.equity, dayStart: S.settings.dayStart, dayStartDate: S.settings.dayStartDate })
         .catch((e) => toast("Could not save settings: " + (e && e.message ? e.message : "unknown error")));
     }, 500);
   }
@@ -286,7 +286,7 @@
   function applySettings(d, meta) {
     if (meta && meta.hasPendingWrites) return; // our own write echoing back
     S.rules = mergeRules(d && d.rules);
-    S.settings = { equity: (d && d.equity) || "", dayStart: (d && d.dayStart) || "", dayStartDate: (d && d.dayStartDate) || "", learnings: d && Array.isArray(d.learnings) ? d.learnings : S.settings.learnings };
+    S.settings = { equity: (d && d.equity) || "", dayStart: (d && d.dayStart) || "", dayStartDate: (d && d.dayStartDate) || "" };
     if (S.settings.dayStartDate !== today()) S.settings.dayStart = ""; // day-start equity only holds for its own day
     if (!focused("equity")) $("equity").value = S.settings.equity;
     if (!focused("dayStart")) $("dayStart").value = S.settings.dayStart;
@@ -456,31 +456,34 @@
     }
   }
 
-  // ---------- key learnings: up to four reminders shown beside the calculator ------------------------------------------------------
-  // Saved with the settings (so they follow you across devices). Edit them with the Edit button.
-  const DEFAULT_LEARNINGS = []; // the owner's four, once agreed
-  const MAX_LEARNINGS = 4;
-  const learningList = () => (S.settings.learnings || []).map((x) => String(x).trim()).filter(Boolean).slice(0, MAX_LEARNINGS);
-
-  function renderLearnings() {
-    const box = $("learnBox"), btn = $("learnEdit");
+  // ---------- trade checklist: tick the confluence checks before sizing a trade -------------------------------------------
+  // Ticks live in memory only and reset when the pair or direction changes (a new idea starts clean). Warn-only: it never blocks.
+  function renderChecklist() {
+    const box = $("checkBox");
     if (!box) return;
     box.replaceChildren();
-    if (S.learnEditing) {
-      const cur = learningList(), boxes = [];
-      for (let i = 0; i < MAX_LEARNINGS; i++) boxes.push(h("textarea", { "aria-label": `Learning ${i + 1}`, placeholder: `Learning ${i + 1}`, maxlength: "180", rows: "2" }, cur[i] || ""));
-      box.append(h("div", { class: "learn-edit" }, boxes,
-        h("div", { class: "grid2" },
-          h("button", { type: "button", class: "primary small", text: "Save", onclick: () => { S.settings.learnings = boxes.map((b) => b.value.trim()).filter(Boolean); S.learnEditing = false; saveSettingsSoon(); renderLearnings(); toast("Key learnings saved"); } }),
-          h("button", { type: "button", class: "ghost small", text: "Cancel", onclick: () => { S.learnEditing = false; renderLearnings(); } }))));
-      btn.hidden = true;
-      return;
+    const items = Core.checklistItems(dirValue()), kids = [];
+    let group = "";
+    for (const it of items) {
+      if (it.group !== group) { group = it.group; kids.push(h("div", { class: "chk-group", text: group })); }
+      const cb = h("input", { type: "checkbox", id: "chk-" + it.id });
+      cb.checked = S.checks.has(it.id);
+      cb.addEventListener("change", () => { if (cb.checked) S.checks.add(it.id); else S.checks.delete(it.id); updateChecklistScore(); });
+      kids.push(h("label", { class: "chk", for: "chk-" + it.id }, cb, h("span", { text: it.text }), h("em", { text: it.pct + "%" })));
     }
-    btn.hidden = false;
-    const list = learningList().length ? learningList() : DEFAULT_LEARNINGS;
-    if (!list.length) box.append(h("p", { class: "empty", text: "Your four key learnings will show here every time you size a trade. Tap Edit to add them." }));
-    else box.append(h("ul", { class: "learn" }, list.map((t) => h("li", { text: t }))));
+    kids.push(h("div", { class: "chk-score" },
+      h("div", { class: "meter-top" }, h("span", { text: "Confluence" }), h("b", { id: "chkScore" })),
+      h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(Core.CHECKLIST_MAX), "aria-label": "Checklist score", id: "chkBar" }, h("i", { id: "chkFill" }))));
+    box.append(...kids);
+    updateChecklistScore();
   }
+  function updateChecklistScore() {
+    const sc = Core.checklistScore([...S.checks]), max = Core.CHECKLIST_MAX;
+    $("chkScore").textContent = `${sc} / ${max}%`;
+    $("chkFill").style.width = (sc / max * 100) + "%";
+    $("chkBar").setAttribute("aria-valuenow", String(sc));
+  }
+  function resetChecklist() { S.checks = new Set(); renderChecklist(); }
 
   // ---------- recent trades and market hours ---------------------------------------------------------
   function renderRecent() {
@@ -1240,7 +1243,7 @@
     if (name === "journal") renderJournal();
   }
 
-  function renderAll() { renderJournal(); renderRecent(); renderLearnings(); compute(); if (!$("view-plan").hidden) renderChart(); }
+  function renderAll() { renderJournal(); renderRecent(); compute(); if (!$("view-plan").hidden) renderChart(); }
   function setPill(text, cls) { const p = $("storePill"); p.textContent = text; p.className = "pill " + (cls || ""); }
 
   async function boot() {
@@ -1265,7 +1268,10 @@
     $("dayStart").addEventListener("change", () => { S.settings.dayStart = val("dayStart"); S.settings.dayStartDate = today(); saveSettingsSoon(); });
     $("exportBtn").addEventListener("click", exportCsv);
     $("exportAllBtn").addEventListener("click", exportEverything);
-    $("learnEdit").addEventListener("click", () => { S.learnEditing = true; renderLearnings(); });
+    $("checkReset").addEventListener("click", resetChecklist);
+    renderChecklist();
+    $("pair").addEventListener("change", resetChecklist);
+    document.querySelectorAll('input[name="dir"]').forEach((r) => r.addEventListener("change", resetChecklist));
     $("copyCsv").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("csvText").value); toast("Copied"); } catch (e) { $("csvText").select(); toast("Select the text and copy it"); }
     });

@@ -242,12 +242,14 @@ input[type="file"] { padding: 9px 12px; min-height: 46px; font-size: 14px; }
 .auth .card { width: min(400px, 100%); background: linear-gradient(155deg, rgba(40,58,50,.95), rgba(14,24,20,.96)); }
 .lightbox { cursor: zoom-out; z-index: 60; }
 .lightbox img { max-width: 96vw; max-height: 92vh; border-radius: 12px; box-shadow: 0 30px 80px rgba(0,0,0,.6); }
-/* ---- key learnings ---- */
-.learn { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.learn li { display: flex; gap: 11px; font-size: 14.5px; line-height: 1.4; }
-.learn li::before { content: ""; flex: none; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 8px rgba(198,242,58,.6); }
-.learn-edit { display: flex; flex-direction: column; gap: 10px; }
-.learn-edit textarea { min-height: 58px; font-size: 14.5px; }
+/* ---- trade checklist ---- */
+.chk-group { margin: 14px 0 4px; font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.chk-group:first-child { margin-top: 0; }
+.chk { display: flex; align-items: flex-start; gap: 11px; padding: 7px 0; font-size: 14.5px; line-height: 1.35; cursor: pointer; }
+.chk input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--lime); cursor: pointer; }
+.chk span { flex: 1; min-width: 0; }
+.chk em { flex: none; font-style: normal; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.chk-score { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 
 /* ---- pair brief ---- */
 .pb { display: flex; flex-direction: column; gap: 0; }
@@ -443,7 +445,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
   .view.plan, .view.pairview { grid-template-columns: 1fr; }
   #cardChart { grid-column: auto; }
   .view.pairview .col { display: contents; }
-  #cardLearn { order: 1; } #cardCalc { order: 2; } #cardNews { order: 3; } #cardPair { order: 4; }
+  #cardCalc { order: 1; } #cardCheck { order: 2; } #cardNews { order: 3; } #cardPair { order: 4; }
 }
 }
 @media (max-width: 1100px) {
@@ -595,9 +597,9 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
         </section>
       </div>
       <div class="col">
-        <section class="card" id="cardLearn">
-          <div class="card-head"><h2>Key learnings</h2><button type="button" class="small ghost" id="learnEdit">Edit</button></div>
-          <div id="learnBox"></div>
+        <section class="card" id="cardCheck">
+          <div class="card-head"><h2>Trade checklist</h2><button type="button" class="small ghost" id="checkReset">Reset</button></div>
+          <div id="checkBox"></div>
         </section>
 
         <section class="card" id="cardPair">
@@ -795,7 +797,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
   </form>
 </div>
 
-<script src="config.js?v=36659bc2e3" data-hosted></script>
+<script src="config.js?v=bfdc6b766d" data-hosted></script>
 <script src="vendor/supabase-js.umd.js" data-hosted></script>
 <script src="vendor/editorjs/editorjs.umd.js" data-hosted></script>
 <script src="vendor/editorjs/header.umd.js" data-hosted></script>
@@ -808,5 +810,5 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
 <script src="vendor/editorjs/inline-code.umd.js" data-hosted></script>
 <script src="vendor/editorjs/marker.umd.js" data-hosted></script>
 <script src="vendor/editorjs/table.umd.js" data-hosted></script>
-<script src="core.js?v=36659bc2e3"></script>
-<script src="app.js?v=36659bc2e3"></script>
+<script src="core.js?v=bfdc6b766d"></script>
+<script src="app.js?v=bfdc6b766d"></script>
