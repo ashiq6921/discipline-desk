@@ -613,6 +613,78 @@
     return { plan, same, opposite };
   }
 
+  // ---------- export everything: a plain ZIP file (no compression) plus a readable Markdown copy of the journal ----------------------------------
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  /** files: [{name, data: Uint8Array | string}]. Returns the bytes of a ZIP archive (stored, UTF-8 names). */
+  function makeZip(files, now = new Date()) {
+    const enc = new TextEncoder();
+    const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+    const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+    const parts = [], central = [];
+    let offset = 0;
+    for (const f of files) {
+      const name = enc.encode(f.name), data = f.data instanceof Uint8Array ? f.data : enc.encode(String(f.data)), crc = crc32(data);
+      const local = new Uint8Array(30 + name.length), lv = new DataView(local.buffer);
+      lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint16(8, 0, true);
+      lv.setUint16(10, dosTime, true); lv.setUint16(12, dosDate, true); lv.setUint32(14, crc, true);
+      lv.setUint32(18, data.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, name.length, true); lv.setUint16(28, 0, true);
+      local.set(name, 30);
+      const cen = new Uint8Array(46 + name.length), cv = new DataView(cen.buffer);
+      cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint16(10, 0, true);
+      cv.setUint16(12, dosTime, true); cv.setUint16(14, dosDate, true); cv.setUint32(16, crc, true);
+      cv.setUint32(20, data.length, true); cv.setUint32(24, data.length, true); cv.setUint16(28, name.length, true);
+      cv.setUint32(42, offset, true); cen.set(name, 46);
+      parts.push(local, data); central.push(cen);
+      offset += local.length + data.length;
+    }
+    const cenSize = central.reduce((a, c) => a + c.length, 0);
+    const end = new Uint8Array(22), ev = new DataView(end.buffer);
+    ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+    ev.setUint32(12, cenSize, true); ev.setUint32(16, offset, true);
+    const all = [...parts, ...central, end], out = new Uint8Array(all.reduce((a, c) => a + c.length, 0));
+    let pos = 0;
+    for (const c of all) { out.set(c, pos); pos += c.length; }
+    return out;
+  }
+
+  /** A readable copy of the journal for a person or an AI: one section per trade, oldest first, with notes and image file names. */
+  function entriesToMarkdown(trades, tzName = "UTC") {
+    const sorted = [...trades].sort((a, b) => (a.opened_at < b.opened_at ? -1 : 1));
+    const day = (iso) => localDay(iso, tzName);
+    const money = (n) => (n < 0 ? "-" : "+") + Math.abs(n).toFixed(2);
+    const out = ["# Trading journal", "", `${sorted.length} entries, oldest first. Times are in ${tzName}.`, ""];
+    sorted.forEach((t, i) => {
+      const closed = t.status === "closed";
+      const result = closed ? (t.net_money > 0 ? "WIN" : t.net_money < 0 ? "LOSS" : "BREAK-EVEN") : "OPEN";
+      out.push(`## #${i + 1} ${t.pair} ${t.direction === "buy" ? "long" : "short"}, ${day(t.opened_at)}: ${result}${closed ? " " + money(t.net_money) : ""}`);
+      const f = [];
+      f.push(`id: ${t.id}`);
+      if (t.setup_tag) f.push(`setup: ${t.setup_tag}`);
+      if (t.emotion_tag) f.push(`emotion: ${t.emotion_tag}`);
+      f.push(`entry: ${t.entry}` + (t.stop != null ? `, stop: ${t.stop}` : ", stop: not set") + (t.target != null ? `, target: ${t.target}` : ""));
+      if (closed) f.push(`exit: ${t.exit_price} on ${day(t.closed_at)}, ${t.exit_pips != null ? t.exit_pips.toFixed(1) + " pips, " : ""}profit/loss ${money(t.gross_money)}, charges ${money(-(t.costs || 0))}, total ${money(t.net_money)}`);
+      f.push(`size: ${t.lots} lots` + (t.planned_rr != null ? `, planned risk:reward 1:${Number(t.planned_rr.toFixed(2))}` : "") + (typeof t.result_r === "number" ? `, result ${t.result_r.toFixed(2)}R` : ""));
+      out.push(...f.map((x) => `- ${x}`));
+      if (t.reason) out.push("", `Why I took it: ${t.reason}`);
+      if (t.exit_note) out.push("", `Exit note: ${t.exit_note}`);
+      if (t.notes_text) out.push("", "Notes:", "", t.notes_text);
+      const imgs = [...new Set([t.screenshot_path, ...imagePaths(t.notes)].filter(Boolean))];
+      if (imgs.length) out.push("", "Screenshots: " + imgs.map((p) => "images/" + p.split("/").slice(1).join("/")).join(", "));
+      out.push("");
+    });
+    return out.join("\n");
+  }
+
   function toCsv(trades) {
     const cell = (v) => {
       if (v === null || v === undefined) return "";
@@ -638,7 +710,7 @@
     num, plain, fixed, toNum, parsePair, pipSize, pipValuePerLot, calculatePosition, suggestStop,
     drawdownPct, allowedRiskPct, checkRules, localDay, dayStats, buildTrade, buildSimpleEntry, parseMoney, parseRatio, closeTrade, summarize, journalStats, dailyNet, notesToText, notesForStorage, imagePaths,
     typicalRange, stopCheck, pairCurrencies, forexFactoryDayUrl, upcomingEvents, newsWarnings, calendarAgeMin, pairRecord, lastTradesOnPair, currencyLegs, exposureCheck, TYPICAL_RANGES,
-    toCsv, COLUMNS, DEFAULT_RULES, BUY, SELL,
+    toCsv, makeZip, crc32, entriesToMarkdown, COLUMNS, DEFAULT_RULES, BUY, SELL,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = root.Core;
 })(typeof window !== "undefined" ? window : globalThis);

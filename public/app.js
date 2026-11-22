@@ -34,7 +34,7 @@
 
   const S = {
     rules: clone(Core.DEFAULT_RULES),
-    settings: { equity: "", dayStart: "", dayStartDate: "" },
+    settings: { equity: "", dayStart: "", dayStartDate: "", learnings: [] }, learnEditing: false,
     trades: [], store: null, plan: null,
     saving: false, calendar: null, calendarError: "",
     chartMetric: "money", chartRange: "all", shotFile: null,
@@ -75,6 +75,7 @@
         if (!u) throw new Error("Image not found in this browser");
         return u;
       },
+      async downloadScreenshot(path) { return (await fetch(await this.screenshotUrl(path))).blob(); },
       subscribeSettings(cb) { cb(read("dd.settings"), { hasPendingWrites: false }); return () => {}; },
       async saveSettings(o) { write("dd.settings", o); },
     };
@@ -172,6 +173,11 @@
         const { error } = await sb.storage.from("screenshots").upload(path, file, { contentType: file.type, upsert: false });
         if (error) fail(error);
         return path;
+      },
+      async downloadScreenshot(path) {
+        const { data, error } = await sb.storage.from("screenshots").download(path);
+        if (error) fail(error);
+        return data;
       },
       async screenshotUrl(path) {
         const hit = urlCache.get(path);
@@ -272,7 +278,7 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       if (!S.store) return;
-      S.store.saveSettings({ rules: S.rules, equity: S.settings.equity, dayStart: S.settings.dayStart, dayStartDate: S.settings.dayStartDate })
+      S.store.saveSettings({ rules: S.rules, equity: S.settings.equity, dayStart: S.settings.dayStart, dayStartDate: S.settings.dayStartDate, learnings: S.settings.learnings })
         .catch((e) => toast("Could not save settings: " + (e && e.message ? e.message : "unknown error")));
     }, 500);
   }
@@ -280,7 +286,7 @@
   function applySettings(d, meta) {
     if (meta && meta.hasPendingWrites) return; // our own write echoing back
     S.rules = mergeRules(d && d.rules);
-    S.settings = { equity: (d && d.equity) || "", dayStart: (d && d.dayStart) || "", dayStartDate: (d && d.dayStartDate) || "" };
+    S.settings = { equity: (d && d.equity) || "", dayStart: (d && d.dayStart) || "", dayStartDate: (d && d.dayStartDate) || "", learnings: d && Array.isArray(d.learnings) ? d.learnings : S.settings.learnings };
     if (S.settings.dayStartDate !== today()) S.settings.dayStart = ""; // day-start equity only holds for its own day
     if (!focused("equity")) $("equity").value = S.settings.equity;
     if (!focused("dayStart")) $("dayStart").value = S.settings.dayStart;
@@ -300,25 +306,11 @@
       pair: val("pair"), direction: dirValue(), timeframe: val("tf"), entry: val("entry"), stop: val("stop"),
       target: val("target"), equity: val("equity"), dayStart: val("dayStart"), riskPct: val("risk") || String(allowed),
       quoteToAccount: val("conv") || null, atr: val("atr"), atrMult: val("atrMult") || "1.5",
-      setup: val("setup"), reason: val("reason"), allowed,
+      allowed,
     };
   }
 
   // ---------- dashboard: status, meters, hero ---------------------------------------------------
-  function dailyLossPct(eq, ds, dayStart) {
-    if (isFinite(dayStart) && dayStart > 0) return { pct: ((dayStart - eq) / dayStart) * 100, basis: "equity" };
-    const base = eq - ds.realized;
-    return { pct: base > 0 ? (-ds.realized / base) * 100 : 0, basis: "closed trades only" };
-  }
-
-  function meter(label, valueText, ratio, sub) {
-    const cls = ratio >= 1 ? "over" : ratio >= 0.6 ? "warn" : "";
-    return h("div", { class: "meter" },
-      h("div", { class: "meter-top" }, h("span", { text: label }), h("b", { text: valueText })),
-      h("div", { class: "bar " + cls }, h("i", { style: `width:${Math.max(0, Math.min(1, ratio)) * 100}%` })),
-      sub ? h("small", { text: sub }) : null);
-  }
-
   function renderStatus(f) {
     const L = S.rules.limits, start = S.rules.account.starting_balance;
     const eq = parseFloat(f.equity), eqOk = isFinite(eq) && eq > 0;
@@ -344,16 +336,6 @@
       chip("Today", `${signed(ds.realized)} ${ccy()}`, eqOk ? delta(todayPct, Math.abs(todayPct).toFixed(2) + "%") : null),
       chip("Drawdown", eqOk ? `${Math.max(0, dd).toFixed(1)}%` : "—", eqOk ? delta(-Math.max(0, dd), dd > 0.005 ? "of " + L.max_total_drawdown_pct + "%" : "none") : null),
       chip("Trades today", `${ds.opened} / ${L.max_trades_per_day}`, null));
-
-    // rule meters
-    const box = $("ruleMeters"); box.replaceChildren();
-    box.append(meter("Trades today", `${ds.opened} of ${L.max_trades_per_day}`, ds.opened / L.max_trades_per_day, ds.opened >= L.max_trades_per_day ? "Limit reached. The next trade breaks your rule." : null));
-    if (eqOk) {
-      const dl = dailyLossPct(eq, ds, dayStart);
-      box.append(meter("Daily loss", `${Math.max(0, dl.pct).toFixed(2)}% of ${L.daily_loss_warn_pct}%`, Math.max(0, dl.pct) / L.daily_loss_warn_pct, dl.basis === "equity" ? "Measured on equity." : "Closed trades only. Enter equity at start of today for the real check."));
-      box.append(meter("Drawdown from start", `${Math.max(0, dd).toFixed(2)}% of ${L.max_total_drawdown_pct}%`, Math.max(0, dd) / L.max_total_drawdown_pct, `Risk drops to ${S.rules.risk.reduced_risk_per_trade_pct}% after ${L.drawdown_reduce_risk_pct}%.`));
-      box.append(h("div", { class: "meter" }, h("div", { class: "meter-top" }, h("span", { text: "Risk allowed per trade" }), h("b", { text: f.allowed + "%" }))));
-    } else box.append(h("p", { class: "hint", text: "Enter your equity to see daily loss and drawdown." }));
   }
 
   // ---------- equity curve ---------------------------------------------------------------------
@@ -472,6 +454,32 @@
       meta.append("Max drawdown ", h("b", { text: isR ? signed(-st.maxDrawdownR) + "R" : signedMoney(-st.maxDrawdown) }),
         ` · ${st.losingStreak} ${st.losingStreak === 1 ? "loss" : "losses"} running`);
     }
+  }
+
+  // ---------- key learnings: up to four reminders shown beside the calculator ------------------------------------------------------
+  // Saved with the settings (so they follow you across devices). Edit them with the Edit button.
+  const DEFAULT_LEARNINGS = []; // the owner's four, once agreed
+  const MAX_LEARNINGS = 4;
+  const learningList = () => (S.settings.learnings || []).map((x) => String(x).trim()).filter(Boolean).slice(0, MAX_LEARNINGS);
+
+  function renderLearnings() {
+    const box = $("learnBox"), btn = $("learnEdit");
+    if (!box) return;
+    box.replaceChildren();
+    if (S.learnEditing) {
+      const cur = learningList(), boxes = [];
+      for (let i = 0; i < MAX_LEARNINGS; i++) boxes.push(h("textarea", { "aria-label": `Learning ${i + 1}`, placeholder: `Learning ${i + 1}`, maxlength: "180", rows: "2" }, cur[i] || ""));
+      box.append(h("div", { class: "learn-edit" }, boxes,
+        h("div", { class: "grid2" },
+          h("button", { type: "button", class: "primary small", text: "Save", onclick: () => { S.settings.learnings = boxes.map((b) => b.value.trim()).filter(Boolean); S.learnEditing = false; saveSettingsSoon(); renderLearnings(); toast("Key learnings saved"); } }),
+          h("button", { type: "button", class: "ghost small", text: "Cancel", onclick: () => { S.learnEditing = false; renderLearnings(); } }))));
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const list = learningList().length ? learningList() : DEFAULT_LEARNINGS;
+    if (!list.length) box.append(h("p", { class: "empty", text: "Your four key learnings will show here every time you size a trade. Tap Edit to add them." }));
+    else box.append(h("ul", { class: "learn" }, list.map((t) => h("li", { text: t }))));
   }
 
   // ---------- recent trades and market hours ---------------------------------------------------------
@@ -657,15 +665,15 @@
     const box = $("result");
     box.replaceChildren();
     S.plan = null;
-    if (!eqOk) { box.append(h("p", { class: "empty", text: "Enter your equity to start." })); updateLogBtn(); return; }
-    if (!f.entry || !f.stop) { box.append(h("p", { class: "empty", text: "Enter entry and stop to see your lot size and rule check." })); updateLogBtn(); return; }
+    if (!eqOk) { box.append(h("p", { class: "empty", text: "Enter your equity to start." })); return; }
+    if (!f.entry || !f.stop) { box.append(h("p", { class: "empty", text: "Enter entry and stop to see your lot size and rule check." })); return; }
 
     const calc = (stop) => Core.calculatePosition({
       balance: f.equity, riskPct: f.riskPct, pair: f.pair, direction: f.direction, entry: f.entry, stop,
       account: ccy(), quoteToAccount: f.quoteToAccount, volumeStep: S.rules.broker.volume_step, minLots: S.rules.broker.min_lots,
     });
     let plan;
-    try { plan = calc(f.stop); } catch (e) { box.append(h("p", { class: "err", text: e.message })); updateLogBtn(); return; }
+    try { plan = calc(f.stop); } catch (e) { box.append(h("p", { class: "err", text: e.message })); return; }
     S.plan = plan;
 
     box.append(h("div", { class: "tiles" },
@@ -706,11 +714,6 @@
     } else {
       box.append(h("div", { class: "clear", text: "No rule warnings. That says nothing about whether the trade is any good." }));
     }
-    updateLogBtn();
-  }
-
-  function updateLogBtn() {
-    $("logBtn").disabled = !(S.store && S.plan && S.plan.tradable) || S.saving;
   }
 
   function refreshSetupList() {
@@ -720,17 +723,6 @@
   }
 
   // ---------- screenshots ---------------------------------------------------------------------------------
-  async function setShot(file) {
-    try {
-      S.shotFile = await prepareImage(file);
-      $("shotPreview").src = URL.createObjectURL(S.shotFile);
-      $("shotPreview").hidden = false; $("shotClear").hidden = false;
-    } catch (e) { toast(e.message); }
-  }
-  function clearShot() {
-    S.shotFile = null; $("shotInput").value = "";
-    $("shotPreview").hidden = true; $("shotClear").hidden = true;
-  }
   function openLightbox(src) { if (!src) return; $("lightboxImg").src = src; $("lightbox").hidden = false; }
   function thumb(path) {
     const img = h("img", { class: "thumb", alt: "Chart screenshot", loading: "lazy" });
@@ -751,32 +743,6 @@
       } catch (e) { toast("Screenshot failed: " + (e && e.message ? e.message : "unknown error")); }
     });
     input.click();
-  }
-
-  async function logTrade() {
-    const f = readForm();
-    const msg = $("logMsg"); msg.hidden = true;
-    try {
-      const trade = Core.buildTrade({
-        pair: f.pair, direction: f.direction, timeframe: f.timeframe, entry: f.entry, stop: f.stop, target: f.target,
-        equity: f.equity, riskPct: f.riskPct, setup: f.setup, reason: f.reason, quoteToAccount: f.quoteToAccount,
-      }, S.rules);
-      S.saving = true; updateLogBtn();
-      let shotError = "";
-      if (S.shotFile && S.store.uploadScreenshot) {
-        try { trade.screenshot_path = await S.store.uploadScreenshot(trade.id, S.shotFile); }
-        catch (e) { shotError = e && e.message ? e.message : "upload failed"; }
-      }
-      await S.store.saveTrade(trade);
-      S.saving = false;
-      for (const id of ["setup", "reason", "target"]) $(id).value = "";
-      clearShot(); compute();
-      toast(shotError ? `Logged, but the screenshot failed (${shotError}). Add it from the journal.` : `Logged ${trade.pair} ${trade.direction}, ${trade.lots} lots`);
-      location.hash = "#journal";
-    } catch (e) {
-      S.saving = false; updateLogBtn();
-      msg.textContent = e && e.message ? e.message : "Could not log the trade"; msg.hidden = false;
-    }
   }
 
   // ---------- journal ------------------------------------------------------------------------------------------
@@ -953,6 +919,47 @@
     if (t.screenshot_path && S.store && S.store.screenshotUrl) box.append(thumb(t.screenshot_path));
     else if (S.store && S.store.uploadScreenshot) box.append(h("button", { type: "button", class: "small ghost", style: "align-self:flex-start", text: "Add screenshot", onclick: () => attachShot(t) }));
     return box;
+  }
+
+  /** One ZIP with everything: a readable journal, the spreadsheet, the raw data and every screenshot. Doubles as a backup. */
+  async function exportEverything() {
+    if (!S.trades.length) { toast("Nothing to export yet"); return; }
+    const btn = $("exportAllBtn"), label = btn.textContent;
+    btn.disabled = true;
+    try {
+      const trades = [...S.trades].sort((a, b) => (a.opened_at < b.opened_at ? -1 : 1));
+      const paths = S.store && S.store.downloadScreenshot ? [...new Set(trades.flatMap((t) => [t.screenshot_path, ...Core.imagePaths(t.notes)]).filter(Boolean))] : [];
+      const images = [], failed = [];
+      for (let i = 0; i < paths.length; i++) {
+        btn.textContent = `Getting screenshots ${i + 1} of ${paths.length}…`;
+        try { images.push({ name: "images/" + paths[i].split("/").slice(1).join("/"), data: new Uint8Array(await (await S.store.downloadScreenshot(paths[i])).arrayBuffer()) }); }
+        catch (e) { failed.push(paths[i]); }
+      }
+      btn.textContent = "Packing the file…";
+      const readme = [
+        "Discipline Desk export", `Made: ${new Date().toISOString()}`, `Entries: ${trades.length}`, `Screenshots included: ${images.length}${failed.length ? ` (${failed.length} could not be downloaded: ${failed.join(", ")})` : ""}`, "",
+        "journal.md    every entry in plain text, oldest first, with your notes and the screenshot file names",
+        "journal.csv   the same trades as a spreadsheet",
+        "entries.json  the raw records, including the notes exactly as stored",
+        "images/       your screenshots, in a folder per entry", "",
+      ].join("\n");
+      const zip = Core.makeZip([
+        { name: "README.txt", data: readme }, { name: "journal.md", data: Core.entriesToMarkdown(trades, tz()) },
+        { name: "journal.csv", data: Core.toCsv(trades) }, { name: "entries.json", data: JSON.stringify(trades, null, 1) }, ...images,
+      ]);
+      const filename = `discipline-desk-export-${today()}.zip`;
+      let dl = null;
+      try { dl = window.claude && window.claude.use ? await window.claude.use("downloads") : null; } catch (e) { dl = null; }
+      if (dl) {
+        try { await dl.save({ filename, data: zip }); toast("Saved"); return; } catch (e) { if (e && e.code === "declined") return; }
+      }
+      const url = URL.createObjectURL(new Blob([zip], { type: "application/zip" }));
+      const a = h("a", { href: url, download: filename }); document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+      toast(`Downloaded ${filename}` + (failed.length ? `, but ${failed.length} screenshot${failed.length === 1 ? "" : "s"} could not be included` : ""));
+    } catch (e) {
+      toast("Export failed: " + (e && e.message ? e.message : "unknown error"));
+    } finally { btn.disabled = false; btn.textContent = label; }
   }
 
   async function exportCsv() {
@@ -1233,7 +1240,7 @@
     if (name === "journal") renderJournal();
   }
 
-  function renderAll() { renderJournal(); renderRecent(); compute(); if (!$("view-plan").hidden) renderChart(); }
+  function renderAll() { renderJournal(); renderRecent(); renderLearnings(); compute(); if (!$("view-plan").hidden) renderChart(); }
   function setPill(text, cls) { const p = $("storePill"); p.textContent = text; p.className = "pill " + (cls || ""); }
 
   async function boot() {
@@ -1256,17 +1263,11 @@
     document.querySelectorAll('input[name="dir"]').forEach((r) => r.addEventListener("change", compute));
     $("equity").addEventListener("change", () => { S.settings.equity = val("equity"); saveSettingsSoon(); });
     $("dayStart").addEventListener("change", () => { S.settings.dayStart = val("dayStart"); S.settings.dayStartDate = today(); saveSettingsSoon(); });
-    $("logBtn").addEventListener("click", logTrade);
     $("exportBtn").addEventListener("click", exportCsv);
+    $("exportAllBtn").addEventListener("click", exportEverything);
+    $("learnEdit").addEventListener("click", () => { S.learnEditing = true; renderLearnings(); });
     $("copyCsv").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("csvText").value); toast("Copied"); } catch (e) { $("csvText").select(); toast("Select the text and copy it"); }
-    });
-    $("shotInput").addEventListener("change", () => { if ($("shotInput").files[0]) setShot($("shotInput").files[0]); });
-    $("shotClear").addEventListener("click", clearShot);
-    document.addEventListener("paste", (e) => { // paste a copied screenshot straight into the log form
-      if ($("shotField").hidden || $("view-pair").hidden) return;
-      const item = [...(e.clipboardData ? e.clipboardData.items : [])].find((i) => i.type.startsWith("image/"));
-      if (item) { e.preventDefault(); setShot(item.getAsFile()); }
     });
     $("lightbox").addEventListener("click", () => { $("lightbox").hidden = true; });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("lightbox").hidden = true; });
@@ -1284,7 +1285,6 @@
     S.store = await initStore(onError);
     const okText = { db: "Saved to your artifact", supabase: "Saved to Supabase" }[S.store.mode] || "Saved in this browser only";
     const okCls = S.store.mode === "local" ? "" : "ok";
-    $("shotField").hidden = !S.store.uploadScreenshot;
     setPill(okText, okCls);
     loadTimer = setTimeout(() => setPill("Saved data not reachable yet", "bad"), 10000);
     S.store.subscribeSettings((d, meta) => { applySettings(d, meta); });
@@ -1293,7 +1293,6 @@
       if (!meta || !meta.fromCache) { clearTimeout(loadTimer); setPill(okText, okCls); }
       renderAll();
     });
-    updateLogBtn();
   }
 
   if (/[?&]local=1\b/.test(location.search)) window.DD_DEBUG = { S, Core }; // dev aid for tests only (needs ?local=1)
