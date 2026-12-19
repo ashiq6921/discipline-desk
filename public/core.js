@@ -274,7 +274,7 @@
 
   function listText(items, depth = 0) {
     const out = [];
-    for (const it of items || []) {
+    for (const it of Array.isArray(items) ? items : []) {
       const content = typeof it === "string" ? it : it && it.content;
       if (content) out.push("  ".repeat(depth) + "- " + plainText(content));
       if (it && Array.isArray(it.items)) out.push(...listText(it.items, depth + 1));
@@ -285,14 +285,15 @@
   /** Plain-text copy of a document, so SQL, CSV and AI can search the notes. */
   function notesToText(doc) {
     const lines = [];
-    for (const b of (doc && doc.blocks) || []) {
+    for (const b of (doc && Array.isArray(doc.blocks) ? doc.blocks : [])) {
+      if (!b || typeof b !== "object") continue;
       const d = b.data || {};
       if (b.type === "paragraph" || b.type === "header") lines.push(plainText(d.text));
       else if (b.type === "list") lines.push(...listText(d.items));
-      else if (b.type === "checklist") for (const it of d.items || []) lines.push(`${it.checked ? "[x]" : "[ ]"} ${plainText(it.text)}`);
+      else if (b.type === "checklist") for (const it of Array.isArray(d.items) ? d.items : []) lines.push(`${it && it.checked ? "[x]" : "[ ]"} ${plainText(it && it.text)}`);
       else if (b.type === "quote") lines.push("> " + plainText(d.text) + (d.caption ? " - " + plainText(d.caption) : ""));
       else if (b.type === "code") lines.push(String(d.code || ""));
-      else if (b.type === "table") for (const row of d.content || []) lines.push(row.map(plainText).join(" | "));
+      else if (b.type === "table") for (const row of Array.isArray(d.content) ? d.content : []) lines.push((Array.isArray(row) ? row : [row]).map(plainText).join(" | "));
       else if (b.type === "image") lines.push(d.caption ? "[image: " + plainText(d.caption) + "]" : "[image]");
     }
     return lines.filter((l) => l !== "").join("\n");
@@ -302,13 +303,109 @@
   function notesForStorage(doc) {
     if (!doc || !Array.isArray(doc.blocks)) return null;
     const blocks = doc.blocks.map((b) => {
-      if (b.type !== "image") return b;
+      if (!b || b.type !== "image") return b;
       const { file = {}, ...rest } = b.data || {};
       return { ...b, data: { ...rest, file: { path: file.path || null } } };
     });
     return blocks.length ? { ...doc, blocks } : null;
   }
-  const imagePaths = (doc) => ((doc && doc.blocks) || []).filter((b) => b.type === "image" && b.data && b.data.file && b.data.file.path).map((b) => b.data.file.path);
+  const imagePaths = (doc) => (doc && Array.isArray(doc.blocks) ? doc.blocks : []).filter((b) => b && b.type === "image" && b.data && b.data.file && b.data.file.path).map((b) => b.data.file.path);
+
+  const escText = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const isPlainObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+
+  /**
+   * True only when a plain-text box can show AND rewrite these notes with NOTHING changed. Fails closed: anything not understood is "not simple".
+   * No notes at all is simple. Otherwise it must be a plain Editor.js document ({blocks} plus at most time/version) whose blocks are bare
+   * paragraphs ({type, data:{text}} and nothing else) whose text is non-blank and survives show-then-rewrite exactly: no tags, no entity other
+   * than &amp; &lt; &gt;, no doubled or edge spaces. (The stored notes column is free-form jsonb, so unknown shapes really can exist.)
+   */
+  function notesAreSimpleText(doc) {
+    if (doc === null || doc === undefined) return true;
+    if (!isPlainObject(doc) || !Array.isArray(doc.blocks)) return false;
+    if (Object.keys(doc).some((k) => !["blocks", "time", "version"].includes(k))) return false;
+    return doc.blocks.every((b) => isPlainObject(b) && Object.keys(b).length === 2 && b.type === "paragraph" && isPlainObject(b.data)
+      && Object.keys(b.data).length === 1 && typeof b.data.text === "string" && b.data.text.trim() !== ""
+      && !/<[^>]*>/.test(b.data.text) && escText(plainText(b.data.text)) === b.data.text);
+  }
+
+  /**
+   * Can the rich editor load these notes without losing anything? knownTypes = the block types its tools can handle (plus "paragraph").
+   * An unrecognised shape or block type would be dropped by the editor on its next save, so it is refused instead.
+   */
+  function notesLoadable(doc, knownTypes) {
+    if (doc === null || doc === undefined) return { ok: true };
+    if (!isPlainObject(doc) || !Array.isArray(doc.blocks)) return { ok: false, reason: "unrecognised notes format" };
+    for (const b of doc.blocks) {
+      if (!isPlainObject(b) || typeof b.type !== "string") return { ok: false, reason: "a block with no type" };
+      if (!knownTypes.includes(b.type)) return { ok: false, reason: `a "${b.type}" block` };
+      if (b.data !== undefined && !isPlainObject(b.data)) return { ok: false, reason: `a malformed "${b.type}" block` };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Did the editor keep everything in the stored notes? Compares the original with what the editor saves right after loading it
+   * (so nothing is assumed about what Editor.js preserves: it is measured). Every field of the original must come back equal.
+   * Ignored: doc-level time/version and block ids (bookkeeping, not content), and an image's temporary url (its path is compared).
+   * Extra fields the editor ADDS are fine. Returns {ok, diffs} where diffs name up to 6 lost or changed fields.
+   */
+  function notesRoundTrip(original, output) {
+    if (original === null || original === undefined) return { ok: true, diffs: [] };
+    if (!isPlainObject(original) || !Array.isArray(original.blocks)) return { ok: false, diffs: ["notes: unrecognised format"] };
+    const extraKeys = Object.keys(original).filter((k) => !["blocks", "time", "version"].includes(k));
+    if (original.blocks.length === 0 && !extraKeys.length) return { ok: true, diffs: [] };
+    if (!isPlainObject(output) || !Array.isArray(output.blocks)) return { ok: false, diffs: ["editor returned no document"] };
+    const diffs = [];
+    const norm = (blocks) => blocks.map((b) => (isPlainObject(b) && b.type === "image" && isPlainObject(b.data) && isPlainObject(b.data.file)
+      ? { ...b, data: { ...b.data, file: (({ url, ...rest }) => rest)(b.data.file) } } : b));
+    const walk = (a, b, where, ignore) => {
+      if (diffs.length >= 6) return;
+      if (isPlainObject(a)) {
+        if (!isPlainObject(b)) { diffs.push(`${where}: object became ${Array.isArray(b) ? "array" : typeof b}`); return; }
+        for (const k of Object.keys(a)) {
+          if (ignore.includes(k)) continue;
+          if (!(k in b)) diffs.push(`${where}.${k}: dropped`); else walk(a[k], b[k], `${where}.${k}`, []);
+        }
+      } else if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length) { diffs.push(`${where}: list length ${a.length} became ${Array.isArray(b) ? b.length : typeof b}`); return; }
+        a.forEach((x, i) => walk(x, b[i], `${where}[${i}]`, []));
+      } else if (a !== b) diffs.push(`${where}: changed`);
+    };
+    const A = norm(original.blocks), B = norm(output.blocks);
+    if (A.length !== B.length) diffs.push(`blocks: ${A.length} became ${B.length}`);
+    else A.forEach((blk, i) => walk(blk, B[i], `blocks[${i}]`, ["id"]));
+    for (const k of extraKeys) if (!(k in output)) diffs.push(`${k}: dropped`);
+    return { ok: diffs.length === 0, diffs };
+  }
+
+  /**
+   * Which notes to store when an entry is saved. The rule that protects your data: notes that were not faithfully loaded are never replaced. The rule that protects your data: notes that were not faithfully loaded are never replaced.
+   *   "ready"    rich editor loaded AND its round trip of the stored notes was lossless: its document is authoritative (an empty one means
+   *              you cleared the notes), unless nothing changed since loading (unchanged: true), when the stored original is kept exactly.
+   *   "readonly" the editor cannot keep everything in the stored notes, so it is locked: the stored notes are kept.
+   *   "fallback" plain-text box. If the stored notes are not simple text (see notesAreSimpleText) the box is only a read-only view and the stored
+   *              notes are kept; if the text is unchanged the stored document is kept exactly. Only a real edit of simple text is rebuilt.
+   *   anything else (loading, failed, unsupported, unknown): the stored notes are kept.
+   * Keeping means ANY stored value that is not null/undefined, whatever its shape or emptiness. Returns {notes, preserved}; preserved=true means
+   * "store the original untouched" (pass keepNotes to buildSimpleEntry).
+   */
+  function notesForSave({ state, editorDoc, unchanged, fallbackText, fallbackInitial, baseNotes }) {
+    const has = baseNotes !== null && baseNotes !== undefined;
+    const keep = () => ({ notes: has ? baseNotes : null, preserved: has });
+    if (state === "ready") {
+      if (unchanged === true && has) return keep();
+      const blocks = editorDoc && Array.isArray(editorDoc.blocks) ? editorDoc.blocks : [];
+      return { notes: blocks.length ? editorDoc : null, preserved: false };
+    }
+    if (state === "fallback") {
+      if (!notesAreSimpleText(baseNotes)) return keep();
+      if (fallbackInitial !== undefined && String(fallbackText ?? "") === String(fallbackInitial)) return keep();
+      const lines = String(fallbackText || "").split("\n").filter((l) => l.trim());
+      return { notes: lines.length ? { blocks: lines.map((l) => ({ type: "paragraph", data: { text: escText(l.trim()) } })) } : null, preserved: false };
+    }
+    return keep();
+  }
 
   /** Parses what you type into a money box: "-120.50", "+85", "$1,234.50", "(40)", "−7". Empty gives null. */
   function parseMoney(text, label = "Amount") {
@@ -399,15 +496,17 @@
     const riskMoney = stopPips !== null && pv !== null ? lots * stopPips * pv : null;
     const equity = f.equity !== undefined && f.equity !== null && String(f.equity).trim() !== "" ? Number(f.equity) : (base && base.balance_at_entry) || null;
     const rr = parseRatio(f.rr);
-    const notes = notesForStorage(f.notes);
-    const paths = imagePaths(notes);
+    const keepNotes = f.keepNotes === true && base && base.notes !== null && base.notes !== undefined;   // store the original exactly, whatever its shape
+    const notes = keepNotes ? base.notes : notesForStorage(f.notes);
+    const paths = keepNotes ? [] : imagePaths(notes);
     const rec = {
       id: f.id || "t" + opened.getTime().toString(36) + Math.random().toString(36).slice(2, 5),
       status: hasExit ? "closed" : "open",
       opened_at: opened.toISOString(), pair, direction,
       timeframe: base ? base.timeframe || null : null, setup_tag: setup, emotion_tag: emotion,
       reason: String(f.why || "").trim(),
-      notes, notes_text: notes ? notesToText(notes) : "", screenshot_path: paths[0] || (base && base.screenshot_path) || null,
+      notes, notes_text: keepNotes ? (typeof base.notes_text === "string" ? base.notes_text : "") : (notes ? notesToText(notes) : ""),
+      screenshot_path: keepNotes ? (base.screenshot_path ?? null) : (paths[0] || (base && base.screenshot_path) || null),
       account_currency: rules.account.currency, balance_at_entry: Number.isFinite(equity) ? equity : null,
       entry: toNum(entry), stop, target: base && base.target !== undefined ? base.target : null,
       stop_pips: stopPips, pip_value_per_lot: pv, lots, risk_money: riskMoney,
@@ -494,39 +593,70 @@
     return out;
   }
 
-  // ---------- pair brief: typical range, news, your record, currency exposure ---------------------------------------------------
-  // Typical daily range in pips. APPROXIMATE on purpose: the first five come from the project brief (a rough broker-blog
-  // figure), the rest are rough estimates [unconfirmed]. Use them for scale, not precision.
-  const TYPICAL_RANGES = {
-    EURUSD: { lo: 70, hi: 100, source: "brief" }, GBPUSD: { lo: 80, hi: 120, source: "brief" }, AUDUSD: { lo: 70, hi: 100, source: "brief" },
-    USDJPY: { lo: 50, hi: 100, source: "brief" }, USDCAD: { lo: 60, hi: 90, source: "brief" },
-    USDCHF: { lo: 60, hi: 90, source: "estimate" }, NZDUSD: { lo: 60, hi: 90, source: "estimate" }, EURJPY: { lo: 90, hi: 130, source: "estimate" },
-    GBPJPY: { lo: 110, hi: 160, source: "estimate" }, EURGBP: { lo: 45, hi: 70, source: "estimate" },
-  };
-  function typicalRange(pair) {
-    let key; try { const [b, q] = parsePair(pair); key = b + q; } catch (e) { return null; }
-    const r = TYPICAL_RANGES[key];
-    return r ? { ...r, mid: (r.lo + r.hi) / 2 } : null;
+  // ---------- daily-range snapshot: each pair's measured average daily range (static data) -------------------------------------------------
+  // Source: `python -m tradetool snapshot` writes web/ranges_snapshot.js from the owner's own H1 candles. Per pair it holds the exact mean
+  // daily high-minus-low in pips over the most recent 100 complete New York 17:00 sessions. That day boundary is PROVISIONAL (not verified
+  // as the broker's D1) and the price side of the candles is unverified. The data are a fixed snapshot, never updated live.
+  const STOP_PCT_LO = 25, STOP_PCT_HI = 30;
+  const RANGE_PAIRS = ["EURUSD", "NZDUSD", "USDCAD", "USDCHF", "AUDUSD", "GBPUSD", "EURGBP", "GBPJPY", "EURJPY", "USDJPY"];
+  const SNAPSHOT_OLD_DAYS = 30;
+  const pairLabel = (pair) => { const [b, q] = parsePair(pair); return b + "/" + q; };
+  const DEC_RE = /^\d+(\.\d+)?$/, ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const validIso = (t) => typeof t === "string" && ISO_RE.test(t) && !isNaN(new Date(t));
+  const validDay = (t) => typeof t === "string" && DAY_RE.test(t) && !isNaN(new Date(t + "T00:00:00Z")) && new Date(t + "T00:00:00Z").toISOString().slice(0, 10) === t;
+
+  /** Whether the snapshot can be trusted for display. Returns {ok, errors}. A snapshot that fails is never shown as data. */
+  function rangeSnapshotCheck(snap) {
+    const errors = [];
+    const bad = (m) => { if (errors.length < 12) errors.push(m); };
+    if (!snap || typeof snap !== "object") return { ok: false, errors: ["The range snapshot is missing."] };
+    if (snap.schema !== 1 || snap.kind !== "daily_range_snapshot") bad("Unknown snapshot format.");
+    if (snap.static !== true) bad("The snapshot must say it is static.");
+    if (snap.sessions_requested !== 100) bad("The snapshot is not a 100-session snapshot.");
+    if (snap.boundary !== "ny17" || snap.boundary_provisional !== true) bad("The New York 17:00 boundary must be marked provisional.");
+    if (snap.price_side !== "unverified") bad("The price side must be marked unverified.");
+    if (!validIso(snap.generated_at_utc)) bad("Bad generated time.");
+    if (!validIso(snap.data_ends_utc)) bad("Bad data end time.");
+    const pairs = snap.pairs && typeof snap.pairs === "object" ? snap.pairs : {};
+    for (const k of Object.keys(pairs)) if (!RANGE_PAIRS.includes(k)) bad(`Unexpected pair ${k}.`);
+    for (const k of RANGE_PAIRS) {
+      const p = pairs[k];
+      if (!p || typeof p !== "object") { bad(`${k} is missing.`); continue; }
+      if (p.sessions !== 100) bad(`${k}: ${p.sessions} sessions, not 100.`);
+      for (const f of ["mean", "median"]) {
+        if (typeof p[f] !== "string" || !DEC_RE.test(p[f]) || num(p[f]).n === 0n) bad(`${k}: ${f} is not a positive number.`);
+      }
+      if (!validDay(p.first_session) || !validDay(p.last_session) || p.first_session > p.last_session) bad(`${k}: bad session dates.`);
+      if (!validIso(p.first_session_starts_utc) || !validIso(p.last_session_ends_utc)) bad(`${k}: bad session times.`);
+      if (p.pip_size !== (k.endsWith("JPY") ? "0.01" : "0.0001")) bad(`${k}: unexpected pip size.`);
+      if (p.label !== pairLabel(k)) bad(`${k}: unexpected label.`);
+    }
+    return { ok: errors.length === 0, errors };
   }
 
-  // Rule-of-thumb limits [unconfirmed]: a stop under 8% of a normal day sits inside ordinary noise; over 40% is wide.
-  const STOP_TIGHT_PCT = 8, STOP_WIDE_PCT = 40, TARGET_BIG_PCT = 90;
-  /** Compares your stop and target (in pips) with the typical daily range. Returns null when the pair has no saved range. */
-  function stopCheck(pair, stopPips, targetPips) {
-    const r = typicalRange(pair);
-    if (!r) return null;
-    const out = { range: r, stopPct: null, targetPct: null, stopNote: "", targetNote: "", flag: false };
-    if (stopPips > 0) {
-      out.stopPct = (stopPips / r.mid) * 100;
-      if (out.stopPct < STOP_TIGHT_PCT) { out.stopNote = "Very tight: ordinary price noise can hit it."; out.flag = true; }
-      else if (out.stopPct > STOP_WIDE_PCT) { out.stopNote = "Wide: it uses a big share of a normal day."; out.flag = true; }
-      else out.stopNote = "Reasonable against a normal day.";
-    }
-    if (targetPips > 0) {
-      out.targetPct = (targetPips / r.mid) * 100;
-      out.targetNote = out.targetPct > TARGET_BIG_PCT ? "Needs most of a typical day's movement." : "Within a normal day's movement.";
-    }
-    return out;
+  /** Days since the snapshot's data ended (null if unknown). */
+  const snapshotAgeDays = (snap, now = new Date()) => (snap && validIso(snap.data_ends_utc) ? Math.floor((now - new Date(snap.data_ends_utc)) / 86400000) : null);
+
+  /**
+   * The derived stop-loss range: 25% to 30% of the pair's average daily range. Both ends come from the UNROUNDED mean (exact fractions).
+   * Display rounding is directional so that no displayed number can sit above the exact 30% limit: the lower end is rounded to the nearest
+   * 0.1, the upper end is rounded DOWN to 0.1. The exact values are returned too. This is a range derived from an average, not a
+   * historical mean of actual stops.
+   */
+  function derivedStopRange(meanText) {
+    const mean = num(meanText);
+    if (mean.n <= 0n) throw new Error("The average range must be above zero");
+    const loExact = div(mul(mean, num(STOP_PCT_LO)), num(100));
+    const hiExact = div(mul(mean, num(STOP_PCT_HI)), num(100));
+    const lo = fixed(loExact, 1, "round"), hi = fixed(hiExact, 1, "floor");
+    const bothWhole = lo.endsWith(".0") && hi.endsWith(".0");
+    const trim = (t) => (bothWhole ? t.slice(0, -2) : t);
+    return {
+      mean: fixed(mean, 1, "round"), loExact: plain(loExact, 8), hiExact: plain(hiExact, 8), lo: trim(lo), hi: trim(hi),
+      text: `${trim(lo)}–${trim(hi)}`,
+      // would plain nearest-rounding have shown an upper end ABOVE the exact limit? (the reason the upper end is rounded down)
+      nearestHiWouldExceed: cmp(num(fixed(hiExact, 1, "round")), hiExact) > 0,
+    };
   }
 
   /** The two currencies of a pair, for example "EURUSD" gives ["EUR", "USD"]. */
@@ -568,6 +698,68 @@
 
   /** Minutes since the calendar data was written, or null when unknown. */
   const calendarAgeMin = (cal, now = new Date()) => (cal && cal.generated_at ? Math.round((now - new Date(cal.generated_at)) / 60000) : null);
+
+  // ---------- news states ---------------------------------------------------------------------------------------------------
+  // The page only knows the calendar file's own timestamp (generated_at: the last SUCCESSFUL download). It cannot know whether the hosted
+  // site's hourly refresh ran, so it never says "live" or "refreshed": it says how old the file is, and when the file reports a failed
+  // attempt (last_attempt_ok === false) it says that too. A stale file NEVER reads as an empty calendar.
+  const NEWS_STALE_MIN = 180, NEWS_VERY_OLD_MIN = 1440;
+  const NEWS_FAIL_TEXT = {
+    download_failed: "the news download failed", feed_empty: "the feed returned nothing", feed_unusable: "the feed could not be read",
+    no_usable_events: "the feed had no usable events", write_failed: "the file could not be updated", unexpected: "an unexpected problem",
+  };
+  const failText = (status) => NEWS_FAIL_TEXT[status] || "an unknown problem";
+
+  /**
+   * state: loading | error | stale | empty | ok. Priority: no data first, then stale, then empty (so an old file is never shown as
+   * "nothing coming"). stale means: older than NEWS_STALE_MIN, age unknown, timestamp in the future, or the file reports a failed attempt.
+   */
+  function newsState({ cal, error, loading, pair, reloadFailed = false, now = new Date() }) {
+    if (!cal) return error ? { state: "error", reason: error } : { state: loading ? "loading" : "error", reason: error || "No calendar was loaded." };
+    if (!Array.isArray(cal.events)) return { state: "error", reason: "The calendar file is not in the expected format." };
+    const age = calendarAgeMin(cal, now);
+    const future = age !== null && age < -5;
+    const unknownAge = age === null || isNaN(age);
+    const refreshFailed = cal.last_attempt_ok === false;
+    const stale = unknownAge || future || age > NEWS_STALE_MIN || refreshFailed;
+    const base = { reloadFailed: !!reloadFailed, ageMin: unknownAge ? null : age, veryOld: unknownAge || future || age > NEWS_VERY_OLD_MIN, refreshFailed, failedStatus: refreshFailed ? safeFailStatus(cal.last_status) : null };
+    if (stale) return { state: "stale", ...base, reason: refreshFailed ? "The latest refresh attempt failed." : unknownAge ? "The calendar has no valid timestamp." : future ? "The calendar timestamp is in the future." : "The calendar is older than expected." };
+    const rows = pair ? upcomingEvents(cal, pair, now, 3) : [];
+    return { state: rows.length ? "ok" : "empty", ...base, rows };
+  }
+  const safeFailStatus = (st) => (typeof st === "string" && Object.prototype.hasOwnProperty.call(NEWS_FAIL_TEXT, st) ? st : "unexpected");
+
+  // THIS client's reload of the calendar file just failed while a copy from an earlier load is still held. That is a different fact from the
+  // generic caveat below (which is about the hosted refresh). The copy is kept and shown, labelled as an earlier copy with the file's own timestamp.
+  /** Title and note for the reload-failed warning. Never states or implies that the held copy is current. */
+  function newsReloadNotice(cal, now = new Date()) {
+    return {
+      title: "Reloading the calendar just failed. Showing the copy this page loaded earlier.",
+      note: `${newsFreshnessText(cal, now)}. This page cannot tell whether the file has changed since, so check Forex Factory.`,
+    };
+  }
+
+  // Wording that qualifies every "nothing upcoming" or "recent" reading. A recent timestamp and an empty list prove nothing about whether
+  // the feed is current: a failed refresh that could not be recorded in the file (the unchanged-copy case) looks exactly the same.
+  const NEWS_CAVEAT = "A recent timestamp does not prove the feed is current: a failed refresh may not be recorded in the file.";
+  /** Title and note for an empty list that is not stale. Always says "in this snapshot" and shows the file's own timestamp. */
+  function newsEmptyCopy(pair, cal, now = new Date()) {
+    const [a, b] = pairCurrencies(pair);
+    return {
+      title: `No upcoming High or Medium impact events in this snapshot for ${a} and ${b}.`,
+      note: `${newsFreshnessText(cal, now)}. It lists nothing upcoming for these currencies, which does not mean nothing is scheduled. ${NEWS_CAVEAT} The feed covers the current week only.`,
+    };
+  }
+
+  /** One honest sentence about the file's age. Never claims the data are live, refreshed or current. */
+  function newsFreshnessText(cal, now = new Date()) {
+    const age = calendarAgeMin(cal, now);
+    if (age === null || isNaN(age)) return "The calendar file has no timestamp, so its age is unknown";
+    if (age < -5) return "The calendar file's timestamp is in the future, so its age is unknown";
+    const m = Math.max(0, age), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mm = m % 60;
+    const when = d ? `${d}d ${h}h` : h ? `${h}h ${mm}m` : `${mm}m`;
+    return `Downloaded ${when} ago (the file's own timestamp)`;
+  }
 
   /** Your own results on one pair, from the journal. */
   function pairRecord(trades, pair) {
@@ -706,45 +898,25 @@
     broker: { volume_step: "0.01", min_lots: "0.01" },
   };
 
-  // ---------- pre-trade checklist (confluence) ----------------------------------------------------------
-  // The owner's list, taken from a teacher's confluence method. UNPROVEN: the 10% weights are the owner's own choice,
-  // and the journal (40+ trades) is what should show which checks actually matter. Warn-only, it never blocks anything.
-  // {t} becomes bullish/bearish and {hs} becomes (inverse) head and shoulders, so one list serves both buys and sells.
-  const CHECKLIST_MAX = 130;
+  // ---------- pre-trade checklist -----------------------------------------------------------------------------------------------
+  // Four checks, ticked by hand. No weights: the page shows how many of the four are ticked, nothing more. It never blocks anything.
   const CHECKLIST = [
-    { id: "w_trend", group: "Trend", text: "Weekly is {t}, with the trade", pct: 10 },
-    { id: "d_trend", group: "Trend", text: "Daily is {t}, with the trade", pct: 10 },
-    { id: "h4_trend", group: "Trend", text: "4h is {t}, with the trade", pct: 10 },
-    { id: "d_aoi", group: "Location", text: "Entry is at a daily area of interest", pct: 10 },
-    { id: "ema_d4", group: "Location", text: "Price is rejecting the daily or 4h EMA", pct: 10 },
-    { id: "h4_struct", group: "Location", text: "Price is rejecting a 4h structure level (HH/HL or LH/LL)", pct: 10 },
-    { id: "h4_candle", group: "Location", text: "4h rejection candle", pct: 10 },
-    { id: "h1_engulf", group: "1 hour trigger", text: "1h trend is {t} with a {t} engulfing candle", pct: 10 },
-    { id: "h1_hs", group: "1 hour trigger", text: "1h {hs}", pct: 10 },
-    { id: "h1_ema", group: "1 hour trigger", text: "Price is rejecting the 1h EMA", pct: 10 },
-    { id: "m30_engulf", group: "30 min trigger", text: "30m trend is {t} with a {t} engulfing candle", pct: 10 },
-    { id: "m30_hs", group: "30 min trigger", text: "30m {hs}", pct: 10 },
-    { id: "m30_ema", group: "30 min trigger", text: "Price is rejecting the 30m EMA", pct: 10 },
+    { id: "h1_setup", text: "1 hour breakout or retracement" },
+    { id: "choch", text: "C-O-C-H (change of character)" },
+    { id: "m5_breakout", text: "5 minute breakout pattern" },
+    { id: "stop_range", text: "Stop loss 25–30% of the average pip range, with 30% as the upper limit" },
   ];
-  /** The checklist worded for a buy or a sell. */
-  function checklistItems(direction) {
-    const sell = direction === SELL;
-    return CHECKLIST.map((c) => ({
-      id: c.id, group: c.group, pct: c.pct,
-      text: c.text.replace(/\{t\}/g, sell ? "bearish" : "bullish").replace("{hs}", sell ? "head and shoulders" : "inverse head and shoulders"),
-    }));
-  }
-  /** Percent ticked (ids not on the list are ignored), out of CHECKLIST_MAX. */
-  function checklistScore(ids) {
-    const set = new Set(ids || []);
-    return CHECKLIST.reduce((a, c) => a + (set.has(c.id) ? c.pct : 0), 0);
-  }
+  const CHECKLIST_COUNT = CHECKLIST.length;
+  const checklistItems = () => CHECKLIST.map((c) => ({ ...c }));
+  /** How many known checks are ticked (unknown ids and repeats are ignored). */
+  const checklistScore = (ids) => { const set = new Set(ids || []); return CHECKLIST.filter((c) => set.has(c.id)).length; };
 
   root.Core = {
     num, plain, fixed, toNum, parsePair, pipSize, pipValuePerLot, calculatePosition, suggestStop,
-    drawdownPct, allowedRiskPct, checkRules, localDay, dayStats, buildTrade, buildSimpleEntry, parseMoney, parseRatio, closeTrade, summarize, journalStats, dailyNet, notesToText, notesForStorage, imagePaths,
-    typicalRange, stopCheck, pairCurrencies, forexFactoryDayUrl, upcomingEvents, newsWarnings, calendarAgeMin, pairRecord, lastTradesOnPair, currencyLegs, exposureCheck, TYPICAL_RANGES,
-    CHECKLIST, CHECKLIST_MAX, checklistItems, checklistScore,
+    drawdownPct, allowedRiskPct, checkRules, localDay, dayStats, buildTrade, buildSimpleEntry, parseMoney, parseRatio, closeTrade, summarize, journalStats, dailyNet, notesToText, notesForStorage, notesForSave, notesAreSimpleText, notesLoadable, notesRoundTrip, imagePaths,
+    pairCurrencies, forexFactoryDayUrl, upcomingEvents, newsWarnings, calendarAgeMin, newsState, newsFreshnessText, newsEmptyCopy, newsReloadNotice, NEWS_CAVEAT, failText, NEWS_STALE_MIN, NEWS_VERY_OLD_MIN, pairRecord, lastTradesOnPair, currencyLegs, exposureCheck,
+    STOP_PCT_LO, STOP_PCT_HI, RANGE_PAIRS, SNAPSHOT_OLD_DAYS, pairLabel, rangeSnapshotCheck, snapshotAgeDays, derivedStopRange,
+    CHECKLIST, CHECKLIST_COUNT, checklistItems, checklistScore,
     toCsv, makeZip, crc32, entriesToMarkdown, COLUMNS, DEFAULT_RULES, BUY, SELL,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = root.Core;

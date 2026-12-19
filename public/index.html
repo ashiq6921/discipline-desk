@@ -440,12 +440,50 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
 .notes ::selection { background: rgba(198,242,58,.3); }
 .toast { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); background: rgba(20,32,27,.92); border: 1px solid var(--edge); color: var(--ink); padding: 11px 18px; border-radius: 12px; font-size: 14px; max-width: calc(100vw - 32px); z-index: 70; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
 
+
+.linkbtn { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255,255,255,.04); color: var(--muted); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.linkbtn:hover { color: var(--ink); } .linkbtn[aria-current="page"] { color: var(--lime); border-color: rgba(198,242,58,.35); } .linkbtn:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+/* ---- pair analysis: pair picker, average range, derived stop range, news states ---- */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.pairsel select { min-width: 150px; min-height: 44px; font-size: 16px; font-weight: 600; }
+.rng-two { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.rng-stat { display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 14px 16px; border-radius: 16px; background: rgba(255,255,255,.04); border: 1px solid var(--line); }
+.rng-stop { background: rgba(198,242,58,.07); border-color: rgba(198,242,58,.28); }
+.rng-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.rng-big { font-size: 32px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; overflow-wrap: anywhere; }
+.rng-stop .rng-big { color: var(--lime); }
+.rng-big small { font-size: 14px; color: var(--muted); font-weight: 400; margin-left: 6px; letter-spacing: 0; }
+.rng-note { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+.rng-derived { font-size: 13px; color: var(--muted); margin: 12px 0 0; line-height: 1.5; }
+.rng-derived b { color: var(--ink); }
+.rng-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 14px; font-size: 13px; margin: 14px 0 0; }
+.rng-facts dt { color: var(--muted); } .rng-facts dd { margin: 0; overflow-wrap: anywhere; } .rng-facts dd.warn { color: var(--amber); }
+.caveat { margin-top: 14px; border: 1px solid rgba(242,185,85,.32); background: rgba(242,185,85,.08); color: var(--amber); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; line-height: 1.5; }
+.caveat b { color: var(--amber); }
+.nstate { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13.5px; border: 1px solid var(--line); background: rgba(255,255,255,.04); margin-bottom: 6px; }
+.nstate > div { min-width: 0; flex: 1; }
+.nstate b { font-size: 14px; }
+.nstate .rng-note { margin-top: 4px; }
+.nstate button { margin-top: 10px; min-height: 40px; }
+.nstate.stale { border-color: rgba(242,185,85,.4); background: rgba(242,185,85,.09); } .nstate.stale b { color: var(--amber); }
+.nstate.error { border-color: rgba(255,107,100,.4); background: rgba(255,107,100,.09); } .nstate.error b { color: var(--down); }
+ul.plain { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+.skel-wrap { display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.skel { height: 12px; border-radius: 8px; background: linear-gradient(90deg, rgba(255,255,255,.06), rgba(255,255,255,.14), rgba(255,255,255,.06)); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+.skel.short { width: 60%; }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.evt.dim { opacity: .62; }
+.hint.src { margin-top: 12px; font-size: 12px; line-height: 1.5; }
+.pill.warn { color: var(--amber); border-color: rgba(242,185,85,.4); } .pill.bad { color: var(--down); border-color: rgba(255,107,100,.4); }
+.chk-sub { display: block; margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.chk { min-height: 44px; align-items: center; }
+
 /* ---- tablet and phone ---- */
 @media (max-width: 1180px) {
   .view.plan, .view.pairview { grid-template-columns: 1fr; }
   #cardChart { grid-column: auto; }
   .view.pairview .col { display: contents; }
-  #cardCalc { order: 1; } #cardCheck { order: 2; } #cardNews { order: 3; } #cardPair { order: 4; }
+  #cardRange { order: 1; } #cardNews { order: 2; } #cardCheck { order: 3; } #cardPair { order: 4; }
 }
 }
 @media (max-width: 1100px) {
@@ -480,8 +518,14 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
   .duo { grid-template-columns: 1fr; }
   .kpis { grid-template-columns: repeat(2, 1fr); }
   .toast { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+  .linkbtn, #checkReset { min-height: 44px; }
 }
 @media (max-width: 520px) {
+  .rng-two { grid-template-columns: 1fr; }
+  .rng-big { font-size: 28px; }
+  .pairsel, .pairsel select { width: 100%; }
+  .card-head { align-items: stretch; }
+  .nstate { flex-direction: column; gap: 8px; }
   .card { padding: 18px 16px; border-radius: 20px; }
   .hero b { font-size: 32px; }
   .tile b { font-size: 24px; }
@@ -508,7 +552,6 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
       <a href="#plan" id="nav-plan"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>Plan</a>
       <a href="#pair" id="nav-pair"><svg viewBox="0 0 24 24"><path d="M4 8h14l-3-3.2M20 16H6l3 3.2"/></svg><span class="lbl-long">Pair analysis</span><span class="lbl-short">Pair</span></a>
       <a href="#journal" id="nav-journal"><svg viewBox="0 0 24 24"><path d="M6 3.5h10.5a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H6z"/><path d="M6 3.5v17M10.5 8.5h4.5M10.5 12.5h4.5"/></svg>Journal</a>
-      <a href="#rules" id="nav-rules"><svg viewBox="0 0 24 24"><path d="M4 7h9M18 7h2M4 17h3M12 17h8"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/></svg>Rules</a>
     </div>
     <div class="side-note"><b>Demo account only</b>Logging a trade records the plan. It never places an order. You place it yourself in cTrader.</div>
   </nav>
@@ -521,6 +564,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
       </div>
       <div class="acct"><b>Demo account</b><span id="acctSub">IC Markets cTrader</span></div>
       <div class="stats" id="hdrStats"></div>
+      <a href="#rules" id="settingsLink" class="linkbtn" title="Equity, time zone, currency and risk rules">Settings</a>
       <span id="storePill" class="pill">Connecting…</span>
       <button type="button" id="signOut" class="small ghost" hidden>Sign out</button>
     </header>
@@ -536,7 +580,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
           </div>
         </div>
         <div class="hero"><b id="heroValue">—</b><span class="delta flat" id="heroPct" hidden></span></div>
-        <p class="sub" id="heroSub">Equity from the calculator. The curve shows closed-trade results.</p>
+        <p class="sub" id="heroSub">The curve shows closed-trade results.</p>
         <div class="chart" id="chart"></div>
         <div class="tip" id="chartTip" hidden></div>
       </section>
@@ -554,46 +598,18 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
 
     <main id="view-pair" class="view pairview" hidden>
       <div class="col">
-        <section class="card" id="cardCalc">
-          <div class="card-head"><h2>Position size calculator</h2></div>
-          <div class="stack">
-            <div class="grid3">
-              <label class="field"><span>Pair</span><input id="pair" list="pairs" value="EURUSD" autocomplete="off" autocapitalize="characters" spellcheck="false"></label>
-              <label class="field"><span>Timeframe</span>
-                <select id="tf"><option>M5</option><option>M15</option><option>M30</option><option selected>H1</option><option>H4</option><option>D1</option></select>
-              </label>
-              <div class="field"><span class="label">Direction</span>
-                <div class="seg" role="radiogroup" aria-label="Direction">
-                  <div><input type="radio" name="dir" id="dir-buy" value="buy" checked><label for="dir-buy">Buy</label></div>
-                  <div><input type="radio" name="dir" id="dir-sell" value="sell"><label for="dir-sell">Sell</label></div>
-                </div>
-              </div>
-            </div>
-            <datalist id="pairs"><option>EURUSD</option><option>GBPUSD</option><option>USDJPY</option><option>AUDUSD</option><option>USDCAD</option><option>USDCHF</option><option>NZDUSD</option><option>EURJPY</option><option>GBPJPY</option><option>EURGBP</option></datalist>
-            <div class="grid3">
-              <label class="field"><span id="entryLabel">Entry (ask)</span><input id="entry" inputmode="decimal" autocomplete="off" placeholder="1.10010"></label>
-              <label class="field"><span>Stop loss</span><input id="stop" inputmode="decimal" autocomplete="off" placeholder="1.09760"></label>
-              <label class="field"><span>Target</span><input id="target" inputmode="decimal" autocomplete="off" placeholder="1.10510"></label>
-            </div>
-            <div class="grid3">
-              <label class="field"><span>Risk %</span><input id="risk" inputmode="decimal" autocomplete="off"></label>
-              <label class="field"><span id="equityLabel">Equity (USD)</span><input id="equity" inputmode="decimal" autocomplete="off" placeholder="300000"></label>
-              <label class="field"><span>Equity at day start</span><input id="dayStart" inputmode="decimal" autocomplete="off" placeholder="optional"></label>
-            </div>
-            <div class="grid3">
-              <label class="field"><span>ATR (price units)</span><input id="atr" inputmode="decimal" autocomplete="off" placeholder="0.0008"></label>
-              <label class="field"><span>ATR multiple</span><input id="atrMult" inputmode="decimal" autocomplete="off" value="1.5"></label>
-              <label class="field" id="convRow" hidden><span id="convLabel">Conversion rate</span><input id="conv" inputmode="decimal" autocomplete="off"></label>
-            </div>
-            <p class="hint" id="riskHint"></p>
-            <div id="result" aria-live="polite"></div>
-            <p class="hint">Copy equity from cTrader, floating profit and loss included.</p>
+        <section class="card" id="cardRange" aria-labelledby="rangeTitle">
+          <div class="card-head">
+            <h2 id="rangeTitle">Pair and average range</h2>
+            <label class="pairsel"><span class="sr">Choose a pair</span>
+              <select id="pairSel" aria-label="Pair"></select></label>
           </div>
+          <div id="rangeBox"></div>
         </section>
 
-        <section class="card" id="cardNews">
-          <div class="card-head"><h2>Next news</h2><span class="sub" id="newsSub"></span></div>
-          <div id="newsBrief"></div>
+        <section class="card" id="cardNews" aria-labelledby="newsTitle">
+          <div class="card-head"><h2 id="newsTitle">Next news</h2><span class="sub" id="newsSub"></span></div>
+          <div id="newsBrief" aria-live="polite"></div>
         </section>
       </div>
       <div class="col">
@@ -603,7 +619,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
         </section>
 
         <section class="card" id="cardPair">
-          <div class="card-head"><h2 id="pairTitle">Pair brief</h2><span class="sub" id="pairSub"></span></div>
+          <div class="card-head"><h2 id="pairTitle">Your journal</h2><span class="sub" id="pairSub"></span></div>
           <div id="pairBrief"></div>
         </section>
       </div>
@@ -693,6 +709,11 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
         <section class="card">
           <div class="card-head"><h2>Account and broker</h2></div>
           <div class="stack">
+            <div class="grid2">
+              <label class="field"><span id="equityLabel">Equity (USD)</span><input id="equity" inputmode="decimal" autocomplete="off" placeholder="300000"></label>
+              <label class="field"><span>Equity at day start</span><input id="dayStart" inputmode="decimal" autocomplete="off" placeholder="optional"></label>
+            </div>
+            <p class="hint">Copy equity from cTrader, floating profit and loss included. It feeds the Today and Drawdown figures at the top.</p>
             <div class="grid2">
               <label class="field"><span>Starting balance</span><input id="r_start" inputmode="decimal"></label>
               <label class="field"><span>Account currency</span><input id="r_ccy" maxlength="3" autocapitalize="characters"></label>
@@ -797,7 +818,7 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
   </form>
 </div>
 
-<script src="config.js?v=bfdc6b766d" data-hosted></script>
+<script src="config.js?v=af5f69fa00" data-hosted></script>
 <script src="vendor/supabase-js.umd.js" data-hosted></script>
 <script src="vendor/editorjs/editorjs.umd.js" data-hosted></script>
 <script src="vendor/editorjs/header.umd.js" data-hosted></script>
@@ -810,5 +831,6 @@ mark.cdx-marker { background: rgba(198,242,58,.34); color: inherit; padding: 1px
 <script src="vendor/editorjs/inline-code.umd.js" data-hosted></script>
 <script src="vendor/editorjs/marker.umd.js" data-hosted></script>
 <script src="vendor/editorjs/table.umd.js" data-hosted></script>
-<script src="core.js?v=bfdc6b766d"></script>
-<script src="app.js?v=bfdc6b766d"></script>
+<script src="core.js?v=af5f69fa00"></script>
+<script src="ranges_snapshot.js?v=af5f69fa00"></script>
+<script src="app.js?v=af5f69fa00"></script>

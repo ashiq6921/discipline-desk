@@ -29,14 +29,42 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Refresh the news calendar
+        # This step always ends green, even when the download failed and the previous copy was kept. So a green run does NOT prove the
+        # data refreshed. When the download fails, only a FIXED status is recorded (never raw error text, which can contain URLs or
+        # environment details): it goes into the file (last_attempt_ok: false, generated_at unchanged) and a run warning.
+        # Nothing here can fail the job, so unrelated app updates are never blocked by the calendar.
         run: |
           mkdir -p public/data
-          if python3 scripts/fetch_calendar.py public/data/calendar.json; then
+          if python3 scripts/fetch_calendar.py public/data/calendar.json 2> fetch_error.txt; then
             echo "calendar refreshed"
           else
-            echo "download failed, trying to keep the copy that is already live"
-            curl -sS --fail --max-time 30 "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/calendar.json" -o public/data/calendar.json || rm -f public/data/calendar.json
+            status="$(sed -n 's/^Calendar not updated: //p' fetch_error.txt | head -n 1)"
+            case "$status" in
+              download_failed|feed_empty|feed_unusable|no_usable_events|unexpected) ;;
+              *) status=unexpected ;;
+            esac
+            echo "::warning title=Calendar refresh failed::status=$status. Keeping the previous copy, so the calendar data is older than this run."
+            if curl -sS --fail --max-time 30 "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/calendar.json" -o public/data/calendar.json 2>/dev/null; then
+              # exit 2 = the copy we got is not a usable calendar (remove it); exit 3 = usable but could not be marked (keep it as it is)
+              if python3 scripts/fetch_calendar.py --record-failure public/data/calendar.json "$status" > /dev/null; then
+                :
+              else
+                rc=$?
+                if [ "$rc" = 2 ]; then
+                  rm -f public/data/calendar.json
+                  echo "::warning title=No calendar file::the previous copy was not a usable calendar and was removed; the page will show that news is unavailable."
+                else
+                  # The old file is kept exactly as it was, so it cannot show THIS failed attempt. Its own generated_at is still honest and the
+                  # page shows only that timestamp, never "refreshed OK". This warning is the only record of the attempt.
+                  echo "::warning title=Calendar failure not recorded::the previous copy was kept unchanged (status=write_failed); the page cannot show this failed attempt."
+                fi
+              fi
+            else
+              rm -f public/data/calendar.json
+              echo "::warning title=No calendar file::the previous copy could not be kept either; the page will show that news is unavailable."
+            fi
           fi
+          rm -f fetch_error.txt
 
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 

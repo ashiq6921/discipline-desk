@@ -34,7 +34,7 @@
 
   const S = {
     rules: clone(Core.DEFAULT_RULES),
-    settings: { equity: "", dayStart: "", dayStartDate: "" }, checks: new Set(),
+    settings: { equity: "", dayStart: "", dayStartDate: "" }, checks: new Set(), pair: "EURUSD", calendarLoading: true, calendarReloadFailed: false,
     trades: [], store: null, plan: null,
     saving: false, calendar: null, calendarError: "",
     chartMetric: "money", chartRange: "all", shotFile: null,
@@ -295,27 +295,14 @@
     renderAll();
   }
 
-  // ---------- form reading -------------------------------------------------------------------
-  const dirValue = () => (document.querySelector('input[name="dir"]:checked') || {}).value || "buy";
   const val = (id) => $(id).value.trim();
 
-  function readForm() {
-    const eq = parseFloat(val("equity"));
-    const allowed = isFinite(eq) && eq > 0 ? Core.allowedRiskPct(S.rules, eq, S.rules.account.starting_balance) : S.rules.risk.risk_per_trade_pct;
-    return {
-      pair: val("pair"), direction: dirValue(), timeframe: val("tf"), entry: val("entry"), stop: val("stop"),
-      target: val("target"), equity: val("equity"), dayStart: val("dayStart"), riskPct: val("risk") || String(allowed),
-      quoteToAccount: val("conv") || null, atr: val("atr"), atrMult: val("atrMult") || "1.5",
-      allowed,
-    };
-  }
-
   // ---------- dashboard: status, meters, hero ---------------------------------------------------
-  function renderStatus(f) {
+  function renderStatus() {
+    const f = { equity: S.settings.equity, dayStart: S.settings.dayStart };
     const L = S.rules.limits, start = S.rules.account.starting_balance;
     const eq = parseFloat(f.equity), eqOk = isFinite(eq) && eq > 0;
     const ds = Core.dayStats(S.trades, tz());
-    const dayStart = parseFloat(f.dayStart);
     $("acctSub").textContent = `IC Markets cTrader · ${ccy()}`;
 
     // hero
@@ -326,7 +313,9 @@
       hp.hidden = false; hp.textContent = (pct > 0.005 ? "↑ " : pct < -0.005 ? "↓ " : "") + Math.abs(pct).toFixed(1) + "% vs start";
       hp.className = "delta " + (pct > 0.005 ? "" : pct < -0.005 ? "down" : "flat");
     } else hp.hidden = true;
-    $("heroSub").textContent = eqOk ? `Starting balance ${fmtMoney(start)}. The curve shows closed-trade results.` : "Enter your equity in the calculator.";
+    const hs = $("heroSub");
+    if (eqOk) hs.textContent = `Starting balance ${fmtMoney(start)}. The curve shows closed-trade results.`;
+    else hs.replaceChildren("Enter your equity under ", h("a", { class: "link", href: "#rules", text: "Rules and equity" }), ". The curve shows closed-trade results.");
 
     // header chips
     const dd = eqOk ? Core.drawdownPct(eq, start) : 0;
@@ -456,32 +445,34 @@
     }
   }
 
-  // ---------- trade checklist: tick the confluence checks before sizing a trade -------------------------------------------
-  // Ticks live in memory only and reset when the pair or direction changes (a new idea starts clean). Warn-only: it never blocks.
+  // ---------- trade checklist: four checks, ticked by hand ------------------------------------------------------------------------
+  // Ticks live in memory only and reset when the pair changes (a new idea starts clean). Counts only, no weights. It never blocks anything.
   function renderChecklist() {
     const box = $("checkBox");
     if (!box) return;
     box.replaceChildren();
-    const items = Core.checklistItems(dirValue()), kids = [];
-    let group = "";
-    for (const it of items) {
-      if (it.group !== group) { group = it.group; kids.push(h("div", { class: "chk-group", text: group })); }
+    const range = rangeFor(S.pair), kids = [];
+    for (const it of Core.checklistItems()) {
       const cb = h("input", { type: "checkbox", id: "chk-" + it.id });
       cb.checked = S.checks.has(it.id);
       cb.addEventListener("change", () => { if (cb.checked) S.checks.add(it.id); else S.checks.delete(it.id); updateChecklistScore(); });
-      kids.push(h("label", { class: "chk", for: "chk-" + it.id }, cb, h("span", { text: it.text }), h("em", { text: it.pct + "%" })));
+      const sub = it.id === "stop_range"
+        ? h("small", { class: "chk-sub", text: range ? `${Core.pairLabel(S.pair)}: about ${range.text} pips. Do not go above ${range.hiExact}.` : "No valid range snapshot, so no range is shown." })
+        : null;
+      kids.push(h("label", { class: "chk", for: "chk-" + it.id }, cb, h("span", {}, it.text, sub)));
     }
     kids.push(h("div", { class: "chk-score" },
-      h("div", { class: "meter-top" }, h("span", { text: "Confluence" }), h("b", { id: "chkScore" })),
-      h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(Core.CHECKLIST_MAX), "aria-label": "Checklist score", id: "chkBar" }, h("i", { id: "chkFill" }))));
+      h("div", { class: "meter-top" }, h("span", { text: "Checks ticked" }), h("b", { id: "chkScore" })),
+      h("div", { class: "bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(Core.CHECKLIST_COUNT), "aria-label": "Checks ticked", id: "chkBar" }, h("i", { id: "chkFill" })),
+      h("p", { class: "hint", style: "margin-top:8px", text: "A count of your own ticks. Warn-only: it never blocks a trade and says nothing about whether the trade is any good." })));
     box.append(...kids);
     updateChecklistScore();
   }
   function updateChecklistScore() {
-    const sc = Core.checklistScore([...S.checks]), max = Core.CHECKLIST_MAX;
-    $("chkScore").textContent = `${sc} / ${max}%`;
-    $("chkFill").style.width = (sc / max * 100) + "%";
-    $("chkBar").setAttribute("aria-valuenow", String(sc));
+    const n = Core.checklistScore([...S.checks]), max = Core.CHECKLIST_COUNT;
+    $("chkScore").textContent = `${n} of ${max}`;
+    $("chkFill").style.width = (n / max * 100) + "%";
+    $("chkBar").setAttribute("aria-valuenow", String(n));
   }
   function resetChecklist() { S.checks = new Set(); renderChecklist(); }
 
@@ -534,189 +525,160 @@
     }));
   }
 
-  // ---------- calculator ---------------------------------------------------------------------------------
-  const tile = (label, value, sub) => h("div", { class: "tile" }, h("small", { text: label }), h("b", { text: value }), h("span", { text: sub }));
-  const row = (label, value) => [h("dt", { text: label }), h("dd", { text: value })];
-
-  // ---------- pair brief: typical range, news, your record, currency exposure ----------------------------------------------------
+  // ---------- pair analysis: the chosen pair's measured average range, the derived stop range, news, your own record --------------------------
+  const nowDate = () => (S.nowOverride ? new Date(S.nowOverride) : new Date());
   const evTime = (iso) => {
     try { return new Intl.DateTimeFormat("en-GB", { timeZone: tz(), weekday: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso)); } catch (e) { return iso.slice(11, 16); }
   };
   const inText = (m) => (m >= 0 ? `in ${dur(m)}` : `${dur(-m)} ago`);
+  const utcText = (iso) => iso.slice(0, 16).replace("T", " ") + " UTC";
+
+  /** The derived range for a pair from the static snapshot, or null if the snapshot is not valid. */
+  function rangeFor(pair) {
+    const snap = window.RANGE_SNAPSHOT;
+    if (!Core.rangeSnapshotCheck(snap).ok || !snap.pairs[pair]) return null;
+    return { ...Core.derivedStopRange(snap.pairs[pair].mean), pair: snap.pairs[pair], snap };
+  }
+
+  function renderRange() {
+    const box = $("rangeBox"); box.replaceChildren();
+    const snap = window.RANGE_SNAPSHOT, chk = Core.rangeSnapshotCheck(snap);
+    $("rangeTitle").textContent = "Pair and average range";
+    if (!chk.ok) {
+      box.append(h("div", { class: "nstate error", role: "alert" }, h("div", {}, h("b", { text: "The range data is missing or invalid, so nothing is shown." }),
+        h("ul", { class: "plain" }, chk.errors.slice(0, 4).map((e) => h("li", { text: e }))))));
+      return;
+    }
+    const r = rangeFor(S.pair), p = r.pair;
+    const ageDays = Core.snapshotAgeDays(snap, nowDate());
+    box.append(
+      h("div", { class: "rng-two" },
+        h("div", { class: "rng-stat" }, h("span", { class: "rng-label", text: "Average daily range" }),
+          h("div", { class: "rng-big" }, r.mean, h("small", { text: "pips" })),
+          h("span", { class: "rng-note", text: `Mean of this pair's own last ${p.sessions} complete sessions. Median ${Core.derivedStopRange(p.median).mean}.` })),
+        h("div", { class: "rng-stat rng-stop" }, h("span", { class: "rng-label", text: "Average stop loss range (derived)" }),
+          h("div", { class: "rng-big" }, "≈ " + r.text, h("small", { text: "pips" })),
+          h("span", { class: "rng-note", text: `${Core.STOP_PCT_LO}–${Core.STOP_PCT_HI}% of the average range. ${Core.STOP_PCT_HI}% is the upper limit: do not go above ${r.hiExact} pips.` }))),
+      h("p", { class: "rng-derived" }, h("b", { text: "A derived range, not a historical mean of actual stops. " }),
+        `Both ends come from the unrounded mean of the daily ranges (${p.mean} pips gives ${r.loExact} to ${r.hiExact} pips). Shown rounded to 0.1, with the upper end rounded down so it never exceeds the exact ${Core.STOP_PCT_HI}% limit.`),
+      h("dl", { class: "rng-facts" },
+        h("dt", { text: "Sessions" }), h("dd", { text: `${p.sessions} complete New York 17:00 sessions` }),
+        h("dt", { text: "First to last" }), h("dd", { text: `${p.first_session} to ${p.last_session}` }),
+        h("dt", { text: "Data ends" }), h("dd", { text: utcText(snap.data_ends_utc) }),
+        h("dt", { text: "Snapshot made" }), h("dd", { text: utcText(snap.generated_at_utc) }),
+        h("dt", { text: "Snapshot age" }), h("dd", { class: ageDays !== null && ageDays > Core.SNAPSHOT_OLD_DAYS ? "warn" : "", text: ageDays === null ? "unknown" : `${ageDays} day${ageDays === 1 ? "" : "s"} since its data ended. Static: it does not update by itself.` })),
+      h("div", { class: "caveat" }, h("b", { text: "Read this first. " }),
+        "The New York 17:00 day boundary is provisional: it is not verified as the broker's own daily boundary. The price side of the candles is unverified. This is a fixed snapshot, not live data. A daily range says how far a day usually moves. It is not the chance that any trade works out."));
+  }
 
   async function loadCalendar() {
+    S.calendarLoading = !S.calendar;
     try {
-      const r = await fetch("data/calendar.json?ts=" + Date.now(), { cache: "no-store" });
+      const url = (S.calendarUrl || "data/calendar.json") + (S.calendarUrl ? "" : "?ts=" + Date.now());
+      const r = await fetch(url, { cache: "no-store" });
       if (!r.ok) throw new Error("HTTP " + r.status);
       const j = await r.json();
       if (!j || !Array.isArray(j.events)) throw new Error("bad file");
-      S.calendar = j; S.calendarError = "";
+      S.calendar = j; S.calendarError = ""; S.calendarReloadFailed = false;   // a successful reload clears the failed-reload notice
     } catch (e) {
-      S.calendarError = window.claude ? "News needs the hosted app. It cannot load inside the Artifact." : "News is not available right now.";
+      // keep any copy loaded earlier (it will be shown as what it is), and say that the reload failed
+      if (S.calendar) S.calendarReloadFailed = true;
+      else S.calendarError = window.claude ? "News needs the hosted app. It cannot load inside the Artifact." : "The news calendar file could not be loaded.";
     }
-    if (!$("view-pair").hidden) compute();
+    S.calendarLoading = false;
+    if (!$("view-pair").hidden) renderNews();
   }
 
-  function pipsBetween(pair, a, b) {
-    try { return Math.abs(Core.toNum(Core.num(a)) - Core.toNum(Core.num(b))) / Core.toNum(Core.pipSize(pair)); } catch (e) { return 0; }
+  const NEWS_BADGE = { loading: ["Loading", ""], error: ["Unavailable", "bad"], stale: ["Stale", "warn"], empty: ["Nothing listed", ""], ok: ["Loaded", "ok"] };
+
+  function newsRow(e, dim) {
+    return h("a", { class: "evt" + (dim ? " dim" : ""), href: Core.forexFactoryDayUrl(e.time, tz()), target: "_blank", rel: "noopener noreferrer", title: "Open this day on Forex Factory" },
+      h("span", { class: "imp " + e.impact, text: e.impact === "Medium" ? "Med" : e.impact }),
+      h("div", {}, h("b", {}, `${e.currency} ${e.title} `, h("span", { class: "go", text: "↗" })),
+        h("small", { text: [e.forecast && `forecast ${e.forecast}`, e.previous && `previous ${e.previous}`].filter(Boolean).join(" · ") || "no forecast listed" })),
+      h("div", { class: "when" }, h("b", { text: inText(e.inMinutes) }), evTime(e.time)));
   }
 
-  /** Fills the "Pair brief" card for the pair chosen in the calculator. Also called every minute so countdowns stay right. */
-  function renderPairBrief(f) {
-    f = f || readForm();
+  function renderNews() {
+    const box = $("newsBrief"); box.replaceChildren();
+    let cur;
+    try { cur = Core.pairCurrencies(S.pair); } catch (e) { return; }
+    const now = nowDate();
+    const st = Core.newsState({ cal: S.calendar, error: S.calendarError, loading: S.calendarLoading, pair: S.pair, reloadFailed: S.calendarReloadFailed, now });
+    const [badge, badgeCls] = st.reloadFailed && (st.state === "ok" || st.state === "empty") ? ["Reload failed", "warn"] : NEWS_BADGE[st.state];
+    $("newsSub").replaceChildren(`${cur[0]} and ${cur[1]} `, h("span", { class: "pill " + badgeCls, text: badge }));
+    const kids = [];
+    if (st.reloadFailed && st.state !== "error" && st.state !== "loading") {
+      const rn = Core.newsReloadNotice(S.calendar, now);
+      kids.push(h("div", { class: "nstate stale reload-notice", role: "status" }, h("div", {}, h("b", { text: rn.title }), h("p", { class: "rng-note", text: rn.note }))));
+    }
+    if (st.state === "loading") {
+      kids.push(h("div", { class: "nstate" }, h("div", { class: "skel-wrap", "aria-hidden": "true" }, h("div", { class: "skel" }), h("div", { class: "skel short" }), h("div", { class: "skel" })), h("span", { text: "Loading the news calendar…" })));
+    } else if (st.state === "error") {
+      kids.push(h("div", { class: "nstate error", role: "alert" }, h("div", {}, h("b", { text: "News could not be loaded." }), h("p", { class: "rng-note", text: `${st.reason} No events are shown rather than guessed. Check Forex Factory directly.` }),
+        h("button", { type: "button", class: "small", text: "Try again", onclick: () => { S.calendarLoading = true; renderNews(); loadCalendar(); } }))));
+    } else {
+      const listed = Core.upcomingEvents(S.calendar, S.pair, now, 3);
+      if (st.state === "stale") {
+        const parts = [Core.newsFreshnessText(S.calendar, now) + "."];
+        if (st.refreshFailed) parts.push(`The latest refresh attempt failed (${Core.failText(st.failedStatus)}).`);
+        if (st.ageMin === null) parts.push("Its age cannot be determined, so treat it as unreliable.");
+        else if (st.veryOld) parts.push("It is very old: do not rely on it.");
+        kids.push(h("div", { class: "nstate stale", role: "status" }, h("div", {},
+          h("b", { text: "This calendar may be out of date." }), h("p", { class: "rng-note", text: parts.join(" ") }))));
+        if (listed.length) { kids.push(h("p", { class: "hint", text: "Events from the old file (times may have changed, new events may be missing):" })); listed.forEach((e) => kids.push(newsRow(e, true))); }
+        else kids.push(h("p", { class: "pb-line", text: "The old file lists no upcoming High or Medium events for these currencies. Because it is stale, that does not mean none are coming." }));
+      } else {
+        const warn = Core.newsWarnings(S.calendar, S.pair, now);
+        if (warn.length) kids.push(h("div", { class: "heads" }, `Heads up: ${warn.map((w) => `${w.currency} ${w.title} ${inText(w.inMinutes)}`).join("; ")}. Spreads widen and fills slip around releases.`));
+        if (st.state === "empty") {
+          const c = Core.newsEmptyCopy(S.pair, S.calendar, now);
+          kids.push(h("div", { class: "nstate" }, h("div", {}, h("b", { text: c.title }), h("p", { class: "rng-note", text: c.note }))));
+        } else {
+          listed.forEach((e) => kids.push(newsRow(e, false)));
+          kids.push(h("p", { class: "hint", text: `${Core.newsFreshnessText(S.calendar, now)}. ${Core.NEWS_CAVEAT}` }));
+        }
+      }
+      kids.push(h("a", { class: "link", href: Core.forexFactoryDayUrl(now.toISOString(), tz()), target: "_blank", rel: "noopener noreferrer", text: "Open today on Forex Factory ↗" }));
+    }
+    kids.push(h("p", { class: "hint src", text: `Source: Forex Factory calendar data through Fair Economy's free JSON feed (unofficial, current week only, High and Medium impact). Times in ${tz()}. The hosted site is set up to refresh the file on a schedule, but that is not guaranteed and this page cannot check it: judge by the timestamp above.` }));
+    box.append(h("div", { class: "pb" }, kids));
+  }
+
+  /** Your own journal on this pair, and which open trades share one of its currencies. No direction is assumed. */
+  function renderPairJournal() {
     const box = $("pairBrief"); box.replaceChildren();
     let cur;
-    const newsBox = $("newsBrief"); newsBox.replaceChildren();
-    try { cur = Core.pairCurrencies(f.pair); } catch (e) {
-      $("pairTitle").textContent = "Pair brief"; $("pairSub").textContent = ""; $("newsSub").textContent = "";
-      box.append(h("p", { class: "empty", text: "Choose a pair like EURUSD to see its brief." }));
-      newsBox.append(h("p", { class: "empty", text: "Choose a pair to see its news." }));
-      return;
-    }
-    $("pairTitle").textContent = `${cur[0]} / ${cur[1]}`;
-    $("pairSub").textContent = "approximate ranges";
-    $("newsSub").textContent = `${cur[0]} and ${cur[1]}`;
+    try { cur = Core.pairCurrencies(S.pair); } catch (e) { return; }
+    $("pairTitle").textContent = `Your journal: ${cur[0]}/${cur[1]}`;
+    $("pairSub").textContent = "";
     const sec = (title, ...kids) => h("div", { class: "pb-sec" }, h("h3", { text: title }), ...kids);
-    const now = new Date();
     const out = [];
-
-    // 1. typical daily range, and how your stop and target compare
-    const stopPips = f.entry && f.stop ? pipsBetween(f.pair, f.entry, f.stop) : 0;
-    const targetPips = f.entry && f.target ? pipsBetween(f.pair, f.entry, f.target) : 0;
-    const chk = Core.stopCheck(f.pair, stopPips, targetPips);
-    if (!chk) out.push(sec("Typical daily range", h("p", { class: "pb-line", text: `No typical range is saved for ${cur[0]}${cur[1]} yet.` })));
-    else {
-      const r = chk.range, max = Math.max(r.hi * 1.25, stopPips * 1.1, targetPips * 1.1);
-      const at = (v) => `${Math.min(100, (v / max) * 100)}%`;
-      const bar = h("div", { class: "rbar", role: "img", "aria-label": `Typical daily range ${r.lo} to ${r.hi} pips` },
-        h("div", { class: "band", style: `left:${at(r.lo)};width:${((r.hi - r.lo) / max) * 100}%` }),
-        stopPips ? h("div", { class: "mk stop", style: `left:${at(stopPips)}`, title: "Your stop" }) : null,
-        targetPips ? h("div", { class: "mk tgt", style: `left:${at(targetPips)}`, title: "Your target" }) : null,
-        h("span", { class: "tick", style: `left:${at(r.lo)}`, text: String(r.lo) }), h("span", { class: "tick", style: `left:${at(r.hi)}`, text: String(r.hi) }));
-      out.push(sec("Typical daily range",
-        h("div", { class: "pb-big" }, `${r.lo}–${r.hi} pips`, h("small", { text: r.source === "brief" ? "approximate" : "rough estimate" })), bar,
-        chk.stopPct !== null ? h("p", { class: "pb-line" + (chk.flag ? " flag" : "") }, "Your stop ", h("b", { text: `${stopPips.toFixed(1)} pips` }), ` is ${chk.stopPct.toFixed(0)}% of a normal day. ${chk.stopNote}`) : null,
-        chk.targetPct !== null ? h("p", { class: "pb-line" }, "Your target ", h("b", { text: `${targetPips.toFixed(1)} pips` }), ` is ${chk.targetPct.toFixed(0)}% of a normal day. ${chk.targetNote}`) : null,
-        chk.stopPct === null ? h("p", { class: "hint", text: "Enter entry and stop to see where they sit on this range. Stop marker is red, target is green." }) : null));
-    }
-
-    // 2. news for either currency
-    const newsKids = [];
-    if (!S.calendar) newsKids.push(h("p", { class: "pb-line", text: S.calendarError || "Loading the news calendar…" }));
-    else {
-      const warn = Core.newsWarnings(S.calendar, f.pair, now);
-      if (warn.length) newsKids.push(h("div", { class: "heads" }, `Heads up: ${warn.map((w) => `${w.currency} ${w.title} ${inText(w.inMinutes)}`).join("; ")}. Spreads widen and fills slip around releases.`));
-      const list = Core.upcomingEvents(S.calendar, f.pair, now, 3);
-      if (!list.length) newsKids.push(h("p", { class: "pb-line", text: "No more high or medium impact events this week for these currencies. Next week's calendar is published later in the week." }));
-      for (const e of list) {
-        newsKids.push(h("a", { class: "evt", href: Core.forexFactoryDayUrl(e.time, tz()), target: "_blank", rel: "noopener noreferrer", title: "Open this day on Forex Factory" },
-          h("span", { class: "imp " + e.impact, text: e.impact === "Medium" ? "Med" : e.impact }),
-          h("div", {}, h("b", {}, `${e.currency} ${e.title} `, h("span", { class: "go", text: "↗" })), h("small", { text: [e.forecast && `forecast ${e.forecast}`, e.previous && `previous ${e.previous}`].filter(Boolean).join(" · ") || "no forecast listed" })),
-          h("div", { class: "when" }, h("b", { text: inText(e.inMinutes) }), evTime(e.time))));
-      }
-      const age = Core.calendarAgeMin(S.calendar, now);
-      newsKids.push(h("p", { class: "hint", text: `The next 3 High-impact events for these currencies, soonest first (Medium ones fill the gaps). Click one to open that day on Forex Factory. Forex Factory calendar${age === null ? "" : `, updated ${dur(Math.max(0, age))} ago`}. Times in ${tz()}.` + (age !== null && age > 240 ? " This is old: the hourly refresh may have stopped." : "") }));
-    }
-    newsBox.append(h("div", { class: "pb" }, newsKids)); // its own card, left column
-
-    // 3. your own record on this pair
-    const rec = Core.pairRecord(S.trades, f.pair);
-    const last3 = Core.lastTradesOnPair(S.trades, f.pair, 3);
-    out.push(sec(`Your record on ${cur[0]}${cur[1]}`, rec.n
+    const rec = Core.pairRecord(S.trades, S.pair);
+    const last3 = Core.lastTradesOnPair(S.trades, S.pair, 3);
+    out.push(sec("Record on this pair", rec.n
       ? h("p", { class: "pb-line" }, h("b", { text: `${rec.n} closed trade${rec.n === 1 ? "" : "s"}` }), ` · ${Math.round(rec.winRate * 100)}% won · net `, h("b", { class: cls(rec.net), text: signedMoney(rec.net, 0) }),
           rec.avgR === null ? "" : ` · average ${signed(rec.avgR)}R`, rec.open ? ` · ${rec.open} open` : "", rec.n < 10 ? ". Only a few trades, so this is weak evidence." : ".")
       : h("p", { class: "pb-line", text: rec.open ? `No closed trades yet, ${rec.open} open.` : "No trades on this pair yet." }),
-      last3.length ? h("h3", { text: `Last ${last3.length} trade${last3.length === 1 ? "" : "s"} on ${cur[0]}${cur[1]}`, style: "margin-top:6px" }) : null,
+      last3.length ? h("h3", { text: `Last ${last3.length} trade${last3.length === 1 ? "" : "s"}`, style: "margin-top:6px" }) : null,
       last3.length ? h("div", { class: "recent" }, last3.map((t) => {
         const open = t.status === "open";
         return h("div", { class: "rrow click", role: "button", tabindex: "0", title: "Open this entry", onclick: () => openEntry(t),
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openEntry(t); } } },
           h("div", { class: "badge " + (t.direction === "buy" ? "up" : "dn"), text: t.direction === "buy" ? "▲" : "▼" }),
           h("div", { class: "rmain" }, h("b", { text: t.direction === "buy" ? "Long" : "Short" }), h("small", { text: [t.setup_tag, t.reason].filter(Boolean).join(" · ").slice(0, 70) || fmtDay(t.opened_at) })),
-          h("div", { class: "rval" },
-            h("b", { class: open ? "" : cls(t.net_money), text: open ? "open" : hasR(t) ? signed(t.result_r) + "R" : signedMoney(t.net_money, 0) }),
-            h("small", { text: fmtDay(t.opened_at) })));
+          h("div", { class: "rval" }, h("b", { class: open ? "" : cls(t.net_money), text: open ? "open" : hasR(t) ? signed(t.result_r) + "R" : signedMoney(t.net_money, 0) }), h("small", { text: fmtDay(t.opened_at) })));
       })) : null));
-
-    // 4. overlap with your open trades
-    const ex = Core.exposureCheck(f.pair, f.direction, S.trades);
-    const exKids = [];
-    for (const r of ex.same) exKids.push(h("p", { class: "pb-line flag" }, "Same side: ", h("b", { text: `${r.trade.pair} ${r.trade.direction}` }), ` is already ${r.side} ${r.currency}. This adds to the same bet.`));
-    for (const r of ex.opposite) exKids.push(h("p", { class: "pb-line" }, "Pulls the other way: ", h("b", { text: `${r.trade.pair} ${r.trade.direction}` }), ` is ${r.side === "long" ? "short" : "long"} ${r.currency}.`));
-    if (!exKids.length) exKids.push(h("p", { class: "pb-line", text: S.trades.some((t) => t.status === "open") ? "No overlap with your open trades." : "You have no open trades." }));
-    out.push(sec("Your open trades", ...exKids));
-
+    const sharing = S.trades.filter((t) => t.status === "open" && Core.pairCurrencies(t.pair).some((c) => cur.includes(c)));
+    out.push(sec("Open trades sharing a currency", sharing.length
+      ? h("div", {}, sharing.map((t) => h("p", { class: "pb-line" }, h("b", { text: `${t.pair} ${t.direction === "buy" ? "long" : "short"}` }),
+          ` (${Core.currencyLegs(t.pair, t.direction).map((l) => `${l.side} ${l.currency}`).join(", ")})`)))
+      : h("p", { class: "pb-line", text: S.trades.some((t) => t.status === "open") ? "None of your open trades share a currency with this pair." : "You have no open trades." })));
     box.append(h("div", { class: "pb" }, out));
   }
 
-  function compute() {
-    const f = readForm();
-    renderStatus(f);
-    renderPairBrief(f);
-    $("entryLabel").textContent = f.direction === "buy" ? "Entry (ask)" : "Entry (bid)";
-    const eq = parseFloat(f.equity), eqOk = isFinite(eq) && eq > 0;
-    $("risk").placeholder = String(f.allowed);
-    const reduced = f.allowed === S.rules.risk.reduced_risk_per_trade_pct && f.allowed !== S.rules.risk.risk_per_trade_pct;
-    $("riskHint").textContent = `Allowed now: ${f.allowed}% of equity.` + (reduced ? ` Reduced because drawdown is past ${S.rules.limits.drawdown_reduce_risk_pct}%.` : "");
-
-    // Cross pairs (EUR/GBP on a USD account) need a conversion rate.
-    let needConv = false, convQuote = "";
-    try { Core.pipValuePerLot(f.pair, f.entry || "1", ccy(), null); } catch (e) { if (e.code === "need_conversion_rate") { needConv = true; convQuote = e.quote; } }
-    $("convRow").hidden = !needConv;
-    if (needConv) $("convLabel").textContent = `${convQuote}/${ccy()} price (${ccy()} per 1 ${convQuote})`;
-
-    const box = $("result");
-    box.replaceChildren();
-    S.plan = null;
-    if (!eqOk) { box.append(h("p", { class: "empty", text: "Enter your equity to start." })); return; }
-    if (!f.entry || !f.stop) { box.append(h("p", { class: "empty", text: "Enter entry and stop to see your lot size and rule check." })); return; }
-
-    const calc = (stop) => Core.calculatePosition({
-      balance: f.equity, riskPct: f.riskPct, pair: f.pair, direction: f.direction, entry: f.entry, stop,
-      account: ccy(), quoteToAccount: f.quoteToAccount, volumeStep: S.rules.broker.volume_step, minLots: S.rules.broker.min_lots,
-    });
-    let plan;
-    try { plan = calc(f.stop); } catch (e) { box.append(h("p", { class: "err", text: e.message })); return; }
-    S.plan = plan;
-
-    box.append(h("div", { class: "tiles" },
-      tile("Lot size", plan.tradable ? plan.lots : "0", plan.tradable ? `${plan.units.toLocaleString("en-US")} units` : "no trade at this risk"),
-      tile("Amount at risk", fmtMoney(plan.actualRiskMoney), `${plan.actualRiskPct.toFixed(2)}% of equity`)));
-    const rows = [row("Stop distance", `${plan.stopPips.toFixed(1)} pips`), row("Pip value per lot", `${plan.pipValuePerLot.toFixed(4)} ${ccy()}`)];
-    if (f.target) {
-      const e = Number(f.entry), s = Number(f.stop), t = Number(f.target);
-      const okSide = f.direction === "buy" ? t > e : t < e;
-      if (isFinite(t) && okSide) rows.push(row("Planned reward : risk", `1 : ${(Math.abs(t - e) / Math.abs(e - s)).toFixed(2)}`));
-      else if (isFinite(t)) rows.push(row("Planned reward : risk", "target is on the wrong side"));
-    }
-    box.append(h("dl", { class: "rows" }, rows.flat()));
-
-    if (f.atr) {
-      try {
-        const sug = Core.suggestStop(f.direction, f.entry, f.atr, f.atrMult, f.pair);
-        const alt = calc(sug);
-        box.append(h("div", { class: "atr-line" },
-          h("span", { text: `ATR stop ${sug}: ${alt.stopPips.toFixed(1)} pips, ${alt.tradable ? alt.lots + " lots" : "no trade"}` }),
-          h("button", { type: "button", class: "small", text: "Use as stop", onclick: () => { $("stop").value = sug; compute(); } })));
-      } catch (e) { box.append(h("p", { class: "err", text: "ATR: " + e.message })); }
-    }
-
-    // Rule check (warn only)
-    const ds = Core.dayStats(S.trades, tz());
-    const dsEq = parseFloat(f.dayStart);
-    const warnings = plan.warnings.map((m) => ({ rule: "size", message: m })).concat(
-      Core.checkRules(S.rules, {
-        equity: eq, startingBalance: S.rules.account.starting_balance, tradesToday: ds.opened,
-        realizedToday: ds.realized, dayStartEquity: isFinite(dsEq) && dsEq > 0 ? dsEq : null,
-      }, plan.tradable ? plan.actualRiskPct : parseFloat(f.riskPct)));
-    for (const w of Core.newsWarnings(S.calendar, f.pair, new Date()).slice(0, 2)) warnings.push({ rule: "news", message: `${w.currency} ${w.title} ${inText(w.inMinutes)}. Spreads widen and fills slip around releases.` });
-    for (const r of Core.exposureCheck(f.pair, f.direction, S.trades).same) warnings.push({ rule: "currency_overlap", message: `You already hold ${r.trade.pair} ${r.trade.direction} (${r.side} ${r.currency}). This adds to the same bet.` });
-    if (warnings.length) {
-      box.append(h("ul", { class: "warns" }, warnings.map((w) => h("li", {}, h("strong", { text: w.rule.replace(/_/g, " ") + ": " }), w.message))));
-      box.append(h("p", { class: "hint", style: "margin-top:8px", text: "Warn-only. Nothing is blocked. The decision is yours." }));
-    } else {
-      box.append(h("div", { class: "clear", text: "No rule warnings. That says nothing about whether the trade is any good." }));
-    }
+  function renderPair() {
+    renderRange(); renderNews(); renderChecklist(); renderPairJournal();
   }
 
   function refreshSetupList() {
@@ -1043,12 +1005,18 @@
   }
 
   /** Gives stored image paths a fresh signed link, so the editor can show them. */
+  const HYDRATE_URL_MS = () => S.hydrateMs || 8000;   // per image link
+  const NOTES_WAIT_MS = () => S.notesWaitMs || 12000;  // how long Save waits for the notes editor
+  // Shown when an image link fails. The image tool DROPS a block whose url is empty, which would lose the stored path on the next save.
+  // Only the path is ever stored (see Core.notesForStorage), so this placeholder never reaches the database.
+  const NO_IMAGE = "data:image/svg+xml;charset=utf-8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="120"><rect width="640" height="120" fill="#12201b"/><text x="320" y="66" fill="#9fb4aa" font-family="sans-serif" font-size="18" text-anchor="middle">Image could not be loaded. It is still saved.</text></svg>');
   async function hydrateNotes(doc) {
     if (!doc || !Array.isArray(doc.blocks)) return undefined;
     const copy = JSON.parse(JSON.stringify(doc));
     await Promise.all(copy.blocks.map(async (b) => {
       if (b.type === "image" && b.data && b.data.file && b.data.file.path && S.store.screenshotUrl) {
-        try { b.data.file.url = await S.store.screenshotUrl(b.data.file.path); } catch (err) { b.data.file.url = ""; }
+        // a slow or failing image link must not block the notes: the block keeps its stored path and shows a placeholder
+        try { b.data.file.url = await Promise.race([S.store.screenshotUrl(b.data.file.path), new Promise((_, no) => setTimeout(() => no(new Error("timeout")), HYDRATE_URL_MS()))]); } catch (err) { b.data.file.url = NO_IMAGE; }
       }
     }));
     return copy;
@@ -1063,48 +1031,106 @@
     } catch (err) { toast("Image upload failed: " + (err && err.message ? err.message : "unknown error")); return { success: 0 }; }
   }
 
-  async function mountNotes(doc) {
-    const host = $("notesHost"); host.replaceChildren();
-    const e = S.entry;
+  /**
+   * Loads the notes editor for entry `e`. Safe against the user moving on: the entry is passed in (not read from S.entry at the time),
+   * and after every wait it checks that `e` is still the open entry, otherwise it does nothing and leaves no editor behind.
+   * e.notesState: "loading" -> "ready" (rich editor) | "fallback" (plain text) | "failed" (stored notes stay untouched; a retry button is shown).
+   */
+  async function mountNotes(doc, e) {
+    const host = $("notesHost");
+    if (S.entry !== e) return;
+    host.replaceChildren();
+    $("notesHint").classList.remove("caveat");
+    e.notesState = "loading";
     if (!window.EditorJS) { // plain text fallback (for example in the Artifact)
       $("notesHint").textContent = "Plain text here. The hosted app has the full editor.";
       const ta = h("textarea", { id: "notesFallback", placeholder: "Write your analysis…", oninput: markDirty });
-      ta.value = Core.notesToText(doc); host.append(ta); return;
+      ta.value = Core.notesToText(doc); host.append(ta); e.notesState = "fallback"; e.fallbackInitial = ta.value;
+      if (!Core.notesAreSimpleText(doc)) {   // images, headings, lists or formatting: a plain box would flatten or drop them
+        ta.readOnly = true;
+        $("notesHint").textContent = "These notes have images or formatting that this plain-text box cannot keep, so they are read-only here. They are saved unchanged; edit them in the hosted app.";
+        $("notesHint").classList.add("caveat");
+      }
+      return;
     }
-    $("notesHint").textContent = S.store && S.store.uploadScreenshot ? "Type / for blocks. Paste or drop a screenshot to add an image." : "Type / for blocks. Images need the hosted version.";
-    const data = await hydrateNotes(doc);
-    const tools = {
-      header: { class: window.Header, inlineToolbar: true, config: { levels: [1, 2, 3], defaultLevel: 2, placeholder: "Heading" } },
-      list: { class: window.EditorjsList, inlineToolbar: true, config: { defaultStyle: "unordered" } },
-      checklist: { class: window.Checklist, inlineToolbar: true },
-      quote: { class: window.Quote, inlineToolbar: true },
-      delimiter: window.Delimiter, code: window.CodeTool, table: { class: window.Table, inlineToolbar: true },
-      inlineCode: window.InlineCode, marker: window.Marker,
-      image: { class: window.ImageTool, config: { captionPlaceholder: "Caption", buttonContent: "Select or paste an image",
-        uploader: { uploadByFile: uploadEntryImage, uploadByUrl: async () => ({ success: 0 }) } } },
-    };
-    for (const k of Object.keys(tools)) if (!(tools[k].class || tools[k])) delete tools[k]; // skip any tool whose file failed to load
-    // Editor.js also fires "change" after it renders or saves, so compare the content with what was last saved before marking dirty.
-    const notesHash = (doc) => JSON.stringify(((doc && Core.notesForStorage(doc)) || { blocks: [] }).blocks);
-    e.notesHash = notesHash;
-    let timer;
-    e.editor = new window.EditorJS({
-      holder: host, data, tools, placeholder: "Write your analysis. Type / for headings, lists, tables, images…",
-      autofocus: false, minHeight: 200,
-      onChange: () => {
-        clearTimeout(timer);
-        timer = setTimeout(async () => {
-          if (S.entry !== e || !e.editor) return;
-          try { if (notesHash(await e.editor.save()) !== e.savedHash) markDirty(); } catch (err) { markDirty(); }
-        }, 250);
-      },
-    });
-    await e.editor.isReady;
-    e.savedHash = notesHash(await e.editor.save());
+    $("notesHint").textContent = "Loading your notes…";
+    let editor = null;
+    try {
+      const tools = {
+        header: { class: window.Header, inlineToolbar: true, config: { levels: [1, 2, 3], defaultLevel: 2, placeholder: "Heading" } },
+        list: { class: window.EditorjsList, inlineToolbar: true, config: { defaultStyle: "unordered" } },
+        checklist: { class: window.Checklist, inlineToolbar: true },
+        quote: { class: window.Quote, inlineToolbar: true },
+        delimiter: window.Delimiter, code: window.CodeTool, table: { class: window.Table, inlineToolbar: true },
+        inlineCode: window.InlineCode, marker: window.Marker,
+        image: { class: window.ImageTool, config: { captionPlaceholder: "Caption", buttonContent: "Select or paste an image",
+          uploader: { uploadByFile: uploadEntryImage, uploadByUrl: async () => ({ success: 0 }) } } },
+      };
+      for (const k of Object.keys(tools)) if (!(tools[k].class || tools[k])) delete tools[k]; // skip any tool whose file failed to load
+      const loadable = Core.notesLoadable(doc, ["paragraph", ...Object.keys(tools)]);
+      if (!loadable.ok) {                                // the editor would drop what it does not know on its next save: do not open it
+        e.notesState = "unsupported";
+        $("notesHint").textContent = `These notes contain ${loadable.reason} that the editor cannot show. They are kept exactly as stored; you can still save the other fields.`;
+        $("notesHint").classList.add("caveat");
+        const ta = h("textarea", { "aria-label": "Stored notes, read-only", readonly: true, rows: "6" }, "");
+        ta.value = Core.notesToText(doc) || (e.base && e.base.notes_text) || "";
+        host.append(ta);
+        return;
+      }
+      const data = await hydrateNotes(doc);
+      if (S.entry !== e) return;                         // closed, or another entry opened, while the images were loading
+      // Editor.js also fires "change" after it renders or saves, so compare the content with what was last saved before marking dirty.
+      const notesHash = (d) => JSON.stringify(((d && Core.notesForStorage(d)) || { blocks: [] }).blocks);
+      e.notesHash = notesHash;
+      let timer;
+      editor = new window.EditorJS({
+        holder: host, data, tools, placeholder: "Write your analysis. Type / for headings, lists, tables, images…",
+        autofocus: false, minHeight: 200,
+        onChange: () => {
+          clearTimeout(timer);
+          timer = setTimeout(async () => {
+            if (S.entry !== e || e.editor !== editor || e.notesState !== "ready") return;
+            try { if (notesHash(await editor.save()) !== e.savedHash) markDirty(); } catch (err) { markDirty(); }
+          }, 250);
+        },
+      });
+      e.editor = editor;                                 // not usable for saving until isReady: e.notesState stays "loading" until then
+      await editor.isReady;
+      if (S.entry !== e) { try { await editor.destroy(); } catch (err) { /* already gone */ } if (e.editor === editor) e.editor = null; return; }
+      const first = await editor.save();
+      e.savedHash = notesHash(first);
+      const trip = Core.notesRoundTrip(doc, first);      // measured, not assumed: did the editor keep every stored field?
+      if (!trip.ok) {
+        await editor.readOnly.toggle(true);              // if this throws, the catch below keeps the stored notes too
+        if (S.entry !== e) { try { await editor.destroy(); } catch (err) { /* already gone */ } if (e.editor === editor) e.editor = null; return; }
+        e.notesState = "readonly";
+        $("notesHint").textContent = "The editor cannot keep every detail of these notes, so they are read-only. They are saved exactly as stored; you can still save the other fields.";
+        $("notesHint").classList.add("caveat");
+        return;
+      }
+      e.notesState = "ready";
+      $("notesHint").textContent = S.store && S.store.uploadScreenshot ? "Type / for blocks. Paste or drop a screenshot to add an image." : "Type / for blocks. Images need the hosted version.";
+    } catch (err) {
+      if (editor) { try { await editor.destroy(); } catch (e2) { /* ignore */ } }
+      if (e.editor === editor) e.editor = null;
+      if (S.entry !== e) return;                         // a stale load that failed: say nothing, touch nothing
+      e.notesState = "failed";
+      host.replaceChildren(h("div", { class: "nstate error", role: "alert", id: "notesFailed" }, h("div", {},
+        h("b", { text: "The notes editor could not load." }),
+        h("p", { class: "rng-note", text: e.base && e.base.notes ? "Your stored notes are safe and unchanged. You can still save the other fields: the notes will be left exactly as they are." : "You can still save the other fields. Try again to write notes." }),
+        h("button", { type: "button", class: "small", id: "notesRetry", text: "Try loading the notes again", onclick: () => retryNotes(e) }))));
+      $("notesHint").textContent = "";
+    }
+  }
+
+  /** Tries the notes editor again after a failed load. Keeps every other field as typed. */
+  function retryNotes(e) {
+    if (S.entry !== e || e.notesState !== "failed") return;
+    e.mounting = mountNotes(e.base ? e.base.notes : null, e);
   }
 
   async function openEntry(trade) {
-    const e = S.entry = { id: trade ? trade.id : newId(), base: trade || null, isNew: !trade, dirty: false, editor: null, confirm: null };
+    const e = S.entry = { id: trade ? trade.id : newId(), base: trade || null, isNew: !trade, dirty: false, editor: null, confirm: null, notesState: "loading", mounting: null };
     const set = (id, v) => { $(id).value = v === null || v === undefined ? "" : String(v); };
     const rrText = (r) => (r === null || r === undefined ? "" : "1:" + String(Number(r.toFixed(2))));
     if (trade) {
@@ -1125,8 +1151,9 @@
     setEntryStatus(trade ? "Saved" : "New entry, not saved yet", trade ? "ok" : "");
     entryPreview();
     $("entryPage").hidden = false; $("entryPage").scrollTop = 0; document.body.classList.add("noscroll");
-    await mountNotes(trade ? trade.notes : null);
-    if (S.entry !== e) return; // closed while loading
+    e.mounting = mountNotes(trade ? trade.notes : null, e);
+    await e.mounting;
+    if (S.entry !== e) return; // closed or replaced while loading
     if (!trade) $("e_why").focus();
   }
 
@@ -1141,19 +1168,33 @@
     const e = S.entry; if (!e) return;
     const msg = $("entryMsg"); msg.hidden = true; $("entrySave").disabled = true;
     try {
-      let notes = null;
-      if (e.editor) { const out = await e.editor.save(); notes = out.blocks.length ? out : null; }
-      else if ($("notesFallback") && $("notesFallback").value.trim()) {
-        notes = { blocks: $("notesFallback").value.split("\n").filter((l) => l.trim()).map((l) => ({ type: "paragraph", data: { text: escapeHtml(l) } })) };
+      if (e.notesState === "loading" && e.mounting) {   // an early click: wait for the notes editor instead of saving without it
+        setEntryStatus("Saving… waiting for the notes editor", "");
+        const ready = await Promise.race([e.mounting.then(() => true), new Promise((done) => setTimeout(() => done(false), NOTES_WAIT_MS()))]);
+        if (S.entry !== e) return;                      // the entry was closed meanwhile: nothing to save
+        if (!ready || e.notesState === "loading") throw new Error("The notes editor is still loading, so nothing was saved yet. Everything you typed is still here: press Save again in a moment.");
       }
-      const t = Core.buildSimpleEntry({ ...entryForm(), notes }, S.rules, e.base);
+      const usable = e.notesState === "ready" && e.editor && typeof e.editor.save === "function";
+      const out = usable ? await e.editor.save() : null;
+      const decision = Core.notesForSave({
+        state: usable ? "ready" : e.notesState,
+        editorDoc: out,
+        unchanged: usable && e.notesHash(out) === e.savedHash,
+        fallbackText: $("notesFallback") ? $("notesFallback").value : "",
+        fallbackInitial: e.fallbackInitial,
+        baseNotes: e.base ? e.base.notes : null,
+      });
+      const t = Core.buildSimpleEntry({ ...entryForm(), notes: decision.notes, keepNotes: decision.preserved }, S.rules, e.base);
       await S.store.saveTrade(t);
       e.base = t; e.isNew = false; e.dirty = false; e.confirm = null;
-      if (e.notesHash) e.savedHash = e.notesHash(notes);
+      if (out) e.savedHash = e.notesHash(out);
+      if ($("notesFallback")) e.fallbackInitial = $("notesFallback").value;
       $("entryTitle").textContent = `${t.pair} ${t.direction === "buy" ? "long" : "short"}`; $("entryDelete").hidden = false;
-      setEntryStatus("Saved", "ok"); toast("Entry saved"); entryPreview();
+      const locked = decision.preserved && ["failed", "readonly", "unsupported"].includes(e.notesState);
+      setEntryStatus(locked ? "Saved. Your stored notes were left unchanged." : "Saved", "ok"); toast("Entry saved"); entryPreview();
     } catch (err) {
       msg.textContent = err && err.message ? err.message : "Could not save the entry"; msg.hidden = false;
+      setEntryStatus("Not saved yet", "dirty");           // your typed fields stay exactly as they are
       msg.scrollIntoView({ block: "center", behavior: "smooth" });
     }
     $("entrySave").disabled = false;
@@ -1235,16 +1276,36 @@
     const name = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "plan";
     for (const v of VIEWS) {
       $("view-" + v).hidden = v !== name;
-      if (v === name) $("nav-" + v).setAttribute("aria-current", "page"); else $("nav-" + v).removeAttribute("aria-current");
+      const nav = $("nav-" + v);   // the Rules page has no navigation entry any more; it is still reachable at #rules
+      if (nav) { if (v === name) nav.setAttribute("aria-current", "page"); else nav.removeAttribute("aria-current"); }
     }
+    const sl = $("settingsLink");   // the Settings link in the header is how the Rules page (equity, time zone, currency, rules) is reached
+    if (name === "rules") sl.setAttribute("aria-current", "page"); else sl.removeAttribute("aria-current");
     window.scrollTo(0, 0);
     if (name === "plan") { renderChart(); renderSessions(); renderRecent(); }
-    if (name === "pair") compute();
+    if (name === "pair") renderPair();
     if (name === "journal") renderJournal();
   }
 
-  function renderAll() { renderJournal(); renderRecent(); compute(); if (!$("view-plan").hidden) renderChart(); }
+  function renderAll() { renderJournal(); renderRecent(); renderStatus(); if (!$("view-pair").hidden) renderPairJournal(); if (!$("view-plan").hidden) renderChart(); }
   function setPill(text, cls) { const p = $("storePill"); p.textContent = text; p.className = "pill " + (cls || ""); }
+
+  /** Fills the pair dropdown, restores the last choice (a per-browser convenience), and wires the checklist reset. */
+  function initPairControls() {
+    const sel = $("pairSel");
+    sel.replaceChildren(...Core.RANGE_PAIRS.map((p) => h("option", { value: p, text: Core.pairLabel(p) })));
+    let saved = null;
+    try { saved = localStorage.getItem("dd.pair"); } catch (e) { /* no storage: fine */ }
+    S.pair = Core.RANGE_PAIRS.includes(saved) ? saved : "EURUSD";
+    sel.value = S.pair;
+    sel.addEventListener("change", () => {
+      if (!Core.RANGE_PAIRS.includes(sel.value)) { sel.value = S.pair; return; }
+      S.pair = sel.value;
+      try { localStorage.setItem("dd.pair", S.pair); } catch (e) { /* ignore */ }
+      S.checks = new Set();
+      renderPair();
+    });
+  }
 
   async function boot() {
     const [ty, tm] = today().split("-").map(Number);
@@ -1260,18 +1321,16 @@
     $("calNext").addEventListener("click", () => shiftMonth(1));
     $("calToday").addEventListener("click", () => { S.cal = { y: ty, m: tm - 1 }; S.dayFilter = null; renderCalendar(); renderTradeLog(); });
     $("calPick").addEventListener("change", (e) => { const [y, m] = e.target.value.split("-").map(Number); if (y && m) { S.cal = { y, m: m - 1 }; S.dayFilter = null; renderCalendar(); renderTradeLog(); } });
-    setInterval(() => { if (!$("view-plan").hidden) renderSessions(); if (!$("view-pair").hidden) renderPairBrief(); }, 30000);
+    setInterval(() => { if (!$("view-plan").hidden) renderSessions(); if (!$("view-pair").hidden) renderNews(); }, 30000);
+    initPairControls();
     loadCalendar(); setInterval(loadCalendar, 10 * 60 * 1000);
-    for (const id of ["pair", "tf", "entry", "stop", "target", "risk", "atr", "atrMult", "conv", "equity", "dayStart"]) $(id).addEventListener("input", compute);
-    document.querySelectorAll('input[name="dir"]').forEach((r) => r.addEventListener("change", compute));
+    $("equity").addEventListener("input", () => { S.settings.equity = val("equity"); renderStatus(); });
+    $("dayStart").addEventListener("input", () => { S.settings.dayStart = val("dayStart"); renderStatus(); });
     $("equity").addEventListener("change", () => { S.settings.equity = val("equity"); saveSettingsSoon(); });
     $("dayStart").addEventListener("change", () => { S.settings.dayStart = val("dayStart"); S.settings.dayStartDate = today(); saveSettingsSoon(); });
     $("exportBtn").addEventListener("click", exportCsv);
     $("exportAllBtn").addEventListener("click", exportEverything);
     $("checkReset").addEventListener("click", resetChecklist);
-    renderChecklist();
-    $("pair").addEventListener("change", resetChecklist);
-    document.querySelectorAll('input[name="dir"]').forEach((r) => r.addEventListener("change", resetChecklist));
     $("copyCsv").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText($("csvText").value); toast("Copied"); } catch (e) { $("csvText").select(); toast("Select the text and copy it"); }
     });
@@ -1301,6 +1360,12 @@
     });
   }
 
-  if (/[?&]local=1\b/.test(location.search)) window.DD_DEBUG = { S, Core }; // dev aid for tests only (needs ?local=1)
+  if (/[?&]local=1\b/.test(location.search)) {
+    // Test aids, honoured ONLY with ?local=1: a fixed clock (&now=2026-12-18T12:00:00Z) and a calendar fixture (&calendar=tests/fixtures/x.json).
+    const q = new URLSearchParams(location.search);
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(q.get("now") || "")) S.nowOverride = q.get("now");
+    if (/^[A-Za-z0-9_\/.-]+\.json$/.test(q.get("calendar") || "") && !q.get("calendar").includes("..") && !q.get("calendar").startsWith("/")) S.calendarUrl = q.get("calendar");
+    window.DD_DEBUG = { S, Core, renderPair, renderNews, loadCalendar };
+  } // dev aid for tests only (needs ?local=1)
   boot();
 })();
