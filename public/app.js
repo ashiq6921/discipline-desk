@@ -457,7 +457,7 @@
       cb.checked = S.checks.has(it.id);
       cb.addEventListener("change", () => { if (cb.checked) S.checks.add(it.id); else S.checks.delete(it.id); updateChecklistScore(); });
       const sub = it.id === "stop_range"
-        ? h("small", { class: "chk-sub", text: range ? `${Core.pairLabel(S.pair)}: about ${range.text} pips. Do not go above ${range.hiExact}.` : "No valid range snapshot, so no range is shown." })
+        ? h("small", { class: "chk-sub", text: range ? `${Core.pairLabel(S.pair)}: about ${range.text} ${range.unit}${range.usd ? ` ($${range.usd.lo} to $${range.usd.hi})` : ""}. Do not go above ${range.hiExact}.` : "No valid range snapshot, so no range is shown." })
         : null;
       kids.push(h("label", { class: "chk", for: "chk-" + it.id }, cb, h("span", {}, it.text, sub)));
     }
@@ -537,7 +537,8 @@
   function rangeFor(pair) {
     const snap = window.RANGE_SNAPSHOT;
     if (!Core.rangeSnapshotCheck(snap).ok || !snap.pairs[pair]) return null;
-    return { ...Core.derivedStopRange(snap.pairs[pair].mean), pair: snap.pairs[pair], snap };
+    const info = Core.instrument(pair);
+    return { ...Core.rangeView(pair, snap.pairs[pair].mean), pair: snap.pairs[pair], snap, info };
   }
 
   function renderRange() {
@@ -549,22 +550,24 @@
         h("ul", { class: "plain" }, chk.errors.slice(0, 4).map((e) => h("li", { text: e }))))));
       return;
     }
-    const r = rangeFor(S.pair), p = r.pair;
-    const ageDays = Core.snapshotAgeDays(snap, nowDate());
+    const r = rangeFor(S.pair), p = r.pair, unit = r.unit;
+    const usd = r.usd;   // gold and silver: the same figures in dollars
+    const ageDays = Core.snapshotAgeDays(p, nowDate());
     box.append(
       h("div", { class: "rng-two" },
         h("div", { class: "rng-stat" }, h("span", { class: "rng-label", text: "Average daily range" }),
-          h("div", { class: "rng-big" }, r.mean, h("small", { text: "pips" })),
-          h("span", { class: "rng-note", text: `Mean of this pair's own last ${p.sessions} complete sessions. Median ${Core.derivedStopRange(p.median).mean}.` })),
+          h("div", { class: "rng-big" }, r.mean, h("small", { text: unit })),
+          h("span", { class: "rng-note", text: `${usd ? `= $${usd.mean}. ` : ""}Mean of its own last ${p.sessions} complete sessions. Median ${Core.rangeView(S.pair, p.median).mean}.` })),
         h("div", { class: "rng-stat rng-stop" }, h("span", { class: "rng-label", text: "Average stop loss range (derived)" }),
-          h("div", { class: "rng-big" }, "≈ " + r.text, h("small", { text: "pips" })),
-          h("span", { class: "rng-note", text: `${Core.STOP_PCT_LO}–${Core.STOP_PCT_HI}% of the average range. ${Core.STOP_PCT_HI}% is the upper limit: do not go above ${r.hiExact} pips.` }))),
+          h("div", { class: "rng-big" }, "≈ " + r.text, h("small", { text: unit })),
+          h("span", { class: "rng-note", text: `${usd ? `= $${usd.lo} to $${usd.hi}. ` : ""}${Core.STOP_PCT_LO}–${Core.STOP_PCT_HI}% of the average range. ${Core.STOP_PCT_HI}% is the upper limit: do not go above ${r.hiExact} ${unit}.` }))),
       h("p", { class: "rng-derived" }, h("b", { text: "A derived range, not a historical mean of actual stops. " }),
-        `Both ends come from the unrounded mean of the daily ranges (${p.mean} pips gives ${r.loExact} to ${r.hiExact} pips). Shown rounded to 0.1, with the upper end rounded down so it never exceeds the exact ${Core.STOP_PCT_HI}% limit.`),
+        `Both ends come from the unrounded mean of the daily ranges (${r.meanUsed} ${unit} gives ${r.loExact} to ${r.hiExact} ${unit}). Shown rounded, with the upper end rounded down so it never exceeds the exact ${Core.STOP_PCT_HI}% limit.`),
       h("dl", { class: "rng-facts" },
-        h("dt", { text: "Sessions" }), h("dd", { text: `${p.sessions} complete New York 17:00 sessions` }),
+        h("dt", { text: "Sessions" }), h("dd", { text: r.info.unit === "pips" ? `${p.sessions} complete New York 17:00 sessions` : `${p.sessions} full New York 17:00 days (daily break not counted; holidays and early closes left out)` }),
+        r.pip ? h("dt", { text: "Pip used" }) : null, r.pip ? h("dd", { text: `1 pip = $${Number(r.pip).toFixed(2)} of price. A common convention, not checked against IC Markets.` }) : null,
         h("dt", { text: "First to last" }), h("dd", { text: `${p.first_session} to ${p.last_session}` }),
-        h("dt", { text: "Data ends" }), h("dd", { text: utcText(snap.data_ends_utc) }),
+        h("dt", { text: "Data ends" }), h("dd", { text: utcText(p.data_ends_utc) }),
         h("dt", { text: "Snapshot made" }), h("dd", { text: utcText(snap.generated_at_utc) }),
         h("dt", { text: "Snapshot age" }), h("dd", { class: ageDays !== null && ageDays > Core.SNAPSHOT_OLD_DAYS ? "warn" : "", text: ageDays === null ? "unknown" : `${ageDays} day${ageDays === 1 ? "" : "s"} since its data ended. Static: it does not update by itself.` })),
       h("div", { class: "caveat" }, h("b", { text: "Read this first. " }),
@@ -601,12 +604,11 @@
 
   function renderNews() {
     const box = $("newsBrief"); box.replaceChildren();
-    let cur;
-    try { cur = Core.pairCurrencies(S.pair); } catch (e) { return; }
+    const cur = Core.newsCurrencies(S.pair);
     const now = nowDate();
     const st = Core.newsState({ cal: S.calendar, error: S.calendarError, loading: S.calendarLoading, pair: S.pair, reloadFailed: S.calendarReloadFailed, now });
     const [badge, badgeCls] = st.reloadFailed && (st.state === "ok" || st.state === "empty") ? ["Reload failed", "warn"] : NEWS_BADGE[st.state];
-    $("newsSub").replaceChildren(`${cur[0]} and ${cur[1]} `, h("span", { class: "pill " + badgeCls, text: badge }));
+    $("newsSub").replaceChildren(`${cur.join(" and ")} `, h("span", { class: "pill " + badgeCls, text: badge }));
     const kids = [];
     if (st.reloadFailed && st.state !== "error" && st.state !== "loading") {
       const rn = Core.newsReloadNotice(S.calendar, now);
@@ -648,14 +650,18 @@
   /** Your own journal on this pair, and which open trades share one of its currencies. No direction is assumed. */
   function renderPairJournal() {
     const box = $("pairBrief"); box.replaceChildren();
-    let cur;
-    try { cur = Core.pairCurrencies(S.pair); } catch (e) { return; }
-    $("pairTitle").textContent = `Your journal: ${cur[0]}/${cur[1]}`;
+    const cur = Core.newsCurrencies(S.pair);
+    $("pairTitle").textContent = `Your journal: ${Core.pairLabel(S.pair)}`;
     $("pairSub").textContent = "";
     const sec = (title, ...kids) => h("div", { class: "pb-sec" }, h("h3", { text: title }), ...kids);
     const out = [];
     const rec = Core.pairRecord(S.trades, S.pair);
     const last3 = Core.lastTradesOnPair(S.trades, S.pair, 3);
+    if (!Core.journalSupports(S.pair)) {
+      out.push(sec("Before you log one", h("p", { class: "pb-line flag", text: /^X/.test(S.pair)
+        ? "The journal's risk and R maths is for forex only. For gold and silver it would show wrong risk and R figures."
+        : "The journal cannot record index trades yet." })));
+    }
     out.push(sec("Record on this pair", rec.n
       ? h("p", { class: "pb-line" }, h("b", { text: `${rec.n} closed trade${rec.n === 1 ? "" : "s"}` }), ` · ${Math.round(rec.winRate * 100)}% won · net `, h("b", { class: cls(rec.net), text: signedMoney(rec.net, 0) }),
           rec.avgR === null ? "" : ` · average ${signed(rec.avgR)}R`, rec.open ? ` · ${rec.open} open` : "", rec.n < 10 ? ". Only a few trades, so this is weak evidence." : ".")

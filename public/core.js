@@ -598,9 +598,23 @@
   // daily high-minus-low in pips over the most recent 100 complete New York 17:00 sessions. That day boundary is PROVISIONAL (not verified
   // as the broker's D1) and the price side of the candles is unverified. The data are a fixed snapshot, never updated live.
   const STOP_PCT_LO = 25, STOP_PCT_HI = 30;
-  const RANGE_PAIRS = ["EURUSD", "NZDUSD", "USDCAD", "USDCHF", "AUDUSD", "GBPUSD", "EURGBP", "GBPJPY", "EURJPY", "USDJPY"];
+  const FX_PAIRS = ["EURUSD", "NZDUSD", "USDCAD", "USDCHF", "AUDUSD", "GBPUSD", "EURGBP", "GBPJPY", "EURJPY", "USDJPY"];
+  // Not forex: the snapshot holds price units. dp = decimals of the stop range, meanDp = of the average. news = which currencies' calendar
+  // events matter for it. pip = dollars in one pip, shown for the metals: brokers differ, so this is the common convention, not a checked
+  // IC Markets figure. Indices have none and are shown in points.
+  const OTHER_INSTRUMENTS = {
+    XAUUSD: { label: "Gold (XAU/USD)", unit: "USD", pip: "0.1", dp: 1, meanDp: 2, news: ["USD"] },
+    XAGUSD: { label: "Silver (XAG/USD)", unit: "USD", pip: "0.01", dp: 2, meanDp: 2, news: ["USD"] },
+    USTEC: { label: "Nasdaq 100 (USTEC)", unit: "points", dp: 0, meanDp: 0, news: ["USD"] },
+    DE40: { label: "DAX (DE40)", unit: "points", dp: 0, meanDp: 0, news: ["EUR"] },
+  };
+  const RANGE_PAIRS = [...FX_PAIRS, ...Object.keys(OTHER_INSTRUMENTS)];
+  const instrument = (sym) => OTHER_INSTRUMENTS[sym] || { label: pairLabel(sym), unit: "pips", dp: 1, meanDp: 1, news: pairCurrencies(sym) };
+  const newsCurrencies = (sym) => (OTHER_INSTRUMENTS[sym] ? [...OTHER_INSTRUMENTS[sym].news] : pairCurrencies(sym));
+  /** The journal's pip, pip-value and risk maths is for forex pairs only. */
+  const journalSupports = (sym) => FX_PAIRS.includes(sym);
   const SNAPSHOT_OLD_DAYS = 30;
-  const pairLabel = (pair) => { const [b, q] = parsePair(pair); return b + "/" + q; };
+  const pairLabel = (pair) => { if (OTHER_INSTRUMENTS[pair]) return OTHER_INSTRUMENTS[pair].label; const [b, q] = parsePair(pair); return b + "/" + q; };
   const DEC_RE = /^\d+(\.\d+)?$/, ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const validIso = (t) => typeof t === "string" && ISO_RE.test(t) && !isNaN(new Date(t));
   const validDay = (t) => typeof t === "string" && DAY_RE.test(t) && !isNaN(new Date(t + "T00:00:00Z")) && new Date(t + "T00:00:00Z").toISOString().slice(0, 10) === t;
@@ -610,7 +624,7 @@
     const errors = [];
     const bad = (m) => { if (errors.length < 12) errors.push(m); };
     if (!snap || typeof snap !== "object") return { ok: false, errors: ["The range snapshot is missing."] };
-    if (snap.schema !== 1 || snap.kind !== "daily_range_snapshot") bad("Unknown snapshot format.");
+    if (snap.schema !== 2 || snap.kind !== "daily_range_snapshot") bad("Unknown snapshot format.");
     if (snap.static !== true) bad("The snapshot must say it is static.");
     if (snap.sessions_requested !== 100) bad("The snapshot is not a 100-session snapshot.");
     if (snap.boundary !== "ny17" || snap.boundary_provisional !== true) bad("The New York 17:00 boundary must be marked provisional.");
@@ -628,7 +642,10 @@
       }
       if (!validDay(p.first_session) || !validDay(p.last_session) || p.first_session > p.last_session) bad(`${k}: bad session dates.`);
       if (!validIso(p.first_session_starts_utc) || !validIso(p.last_session_ends_utc)) bad(`${k}: bad session times.`);
-      if (p.pip_size !== (k.endsWith("JPY") ? "0.01" : "0.0001")) bad(`${k}: unexpected pip size.`);
+      const pip = OTHER_INSTRUMENTS[k] ? null : k.endsWith("JPY") ? "0.01" : "0.0001";
+      if (p.pip_size !== pip) bad(`${k}: unexpected pip size.`);
+      if (p.unit !== instrument(k).unit) bad(`${k}: unexpected unit.`);
+      if (!validIso(p.data_ends_utc)) bad(`${k}: bad data end time.`);
       if (p.label !== pairLabel(k)) bad(`${k}: unexpected label.`);
     }
     return { ok: errors.length === 0, errors };
@@ -643,20 +660,37 @@
    * 0.1, the upper end is rounded DOWN to 0.1. The exact values are returned too. This is a range derived from an average, not a
    * historical mean of actual stops.
    */
-  function derivedStopRange(meanText) {
+  function derivedStopRange(meanText, dp = 1, meanDp = 1) {
     const mean = num(meanText);
     if (mean.n <= 0n) throw new Error("The average range must be above zero");
     const loExact = div(mul(mean, num(STOP_PCT_LO)), num(100));
     const hiExact = div(mul(mean, num(STOP_PCT_HI)), num(100));
-    const lo = fixed(loExact, 1, "round"), hi = fixed(hiExact, 1, "floor");
-    const bothWhole = lo.endsWith(".0") && hi.endsWith(".0");
+    const lo = fixed(loExact, dp, "round"), hi = fixed(hiExact, dp, "floor");
+    const bothWhole = dp === 1 && lo.endsWith(".0") && hi.endsWith(".0");
     const trim = (t) => (bothWhole ? t.slice(0, -2) : t);
     return {
-      mean: fixed(mean, 1, "round"), loExact: plain(loExact, 8), hiExact: plain(hiExact, 8), lo: trim(lo), hi: trim(hi),
+      mean: fixed(mean, meanDp, "round"), loExact: plain(loExact, 8), hiExact: plain(hiExact, 8), lo: trim(lo), hi: trim(hi),
       text: `${trim(lo)}–${trim(hi)}`,
       // would plain nearest-rounding have shown an upper end ABOVE the exact limit? (the reason the upper end is rounded down)
-      nearestHiWouldExceed: cmp(num(fixed(hiExact, 1, "round")), hiExact) > 0,
+      nearestHiWouldExceed: cmp(num(fixed(hiExact, dp, "round")), hiExact) > 0,
     };
+  }
+
+  /** Moves the decimal point of a plain decimal string `places` to the right, exactly. */
+  function shiftDecimal(text, places) {
+    const [whole, frac = ""] = String(text).split(".");
+    const padded = frac.padEnd(places, "0");
+    const left = (whole + padded.slice(0, places)).replace(/^0+(?=\d)/, ""), right = padded.slice(places);
+    return right ? `${left}.${right}` : left;
+  }
+
+  /** What the range card shows: pips for forex and the metals, points for indices. Metals also carry the same figures in dollars. */
+  function rangeView(sym, meanText) {
+    const i = instrument(sym);
+    const own = derivedStopRange(meanText, i.dp, i.meanDp);
+    if (!i.pip) return { ...own, unit: i.unit, meanUsed: String(meanText), usd: null, pip: null };
+    const meanUsed = shiftDecimal(meanText, i.pip.length - 2);      // "0.1" moves it one place, "0.01" two
+    return { ...derivedStopRange(meanUsed, 0, 0), unit: "pips", meanUsed, usd: own, pip: i.pip };
   }
 
   /** The two currencies of a pair, for example "EURUSD" gives ["EUR", "USD"]. */
@@ -668,7 +702,7 @@
    */
   function upcomingEvents(cal, pair, now = new Date(), n = 3) {
     if (!cal || !Array.isArray(cal.events)) return [];
-    let cur; try { cur = pairCurrencies(pair); } catch (e) { return []; }
+    let cur; try { cur = newsCurrencies(pair); } catch (e) { return []; }
     const future = cal.events
       .filter((e) => cur.includes(e.currency) && (e.impact === "High" || e.impact === "Medium") && new Date(e.time) >= now)
       .sort((a, b) => new Date(a.time) - new Date(b.time));
@@ -681,7 +715,7 @@
   /** High-impact events for the pair starting within `beforeMin` minutes, or started less than `afterMin` minutes ago. */
   function newsWarnings(cal, pair, now = new Date(), beforeMin = 60, afterMin = 15) {
     if (!cal || !Array.isArray(cal.events)) return [];
-    let cur; try { cur = pairCurrencies(pair); } catch (e) { return []; }
+    let cur; try { cur = newsCurrencies(pair); } catch (e) { return []; }
     return cal.events
       .filter((e) => cur.includes(e.currency) && e.impact === "High")
       .map((e) => ({ ...e, inMinutes: Math.round((new Date(e.time) - now) / 60000) }))
@@ -744,9 +778,8 @@
   const NEWS_CAVEAT = "A recent timestamp does not prove the feed is current: a failed refresh may not be recorded in the file.";
   /** Title and note for an empty list that is not stale. Always says "in this snapshot" and shows the file's own timestamp. */
   function newsEmptyCopy(pair, cal, now = new Date()) {
-    const [a, b] = pairCurrencies(pair);
     return {
-      title: `No upcoming High or Medium impact events in this snapshot for ${a} and ${b}.`,
+      title: `No upcoming High or Medium impact events in this snapshot for ${newsCurrencies(pair).join(" and ")}.`,
       note: `${newsFreshnessText(cal, now)}. It lists nothing upcoming for these currencies, which does not mean nothing is scheduled. ${NEWS_CAVEAT} The feed covers the current week only.`,
     };
   }
@@ -915,7 +948,7 @@
     num, plain, fixed, toNum, parsePair, pipSize, pipValuePerLot, calculatePosition, suggestStop,
     drawdownPct, allowedRiskPct, checkRules, localDay, dayStats, buildTrade, buildSimpleEntry, parseMoney, parseRatio, closeTrade, summarize, journalStats, dailyNet, notesToText, notesForStorage, notesForSave, notesAreSimpleText, notesLoadable, notesRoundTrip, imagePaths,
     pairCurrencies, forexFactoryDayUrl, upcomingEvents, newsWarnings, calendarAgeMin, newsState, newsFreshnessText, newsEmptyCopy, newsReloadNotice, NEWS_CAVEAT, failText, NEWS_STALE_MIN, NEWS_VERY_OLD_MIN, pairRecord, lastTradesOnPair, currencyLegs, exposureCheck,
-    STOP_PCT_LO, STOP_PCT_HI, RANGE_PAIRS, SNAPSHOT_OLD_DAYS, pairLabel, rangeSnapshotCheck, snapshotAgeDays, derivedStopRange,
+    STOP_PCT_LO, STOP_PCT_HI, RANGE_PAIRS, FX_PAIRS, OTHER_INSTRUMENTS, instrument, newsCurrencies, journalSupports, shiftDecimal, rangeView, SNAPSHOT_OLD_DAYS, pairLabel, rangeSnapshotCheck, snapshotAgeDays, derivedStopRange,
     CHECKLIST, CHECKLIST_COUNT, checklistItems, checklistScore,
     toCsv, makeZip, crc32, entriesToMarkdown, COLUMNS, DEFAULT_RULES, BUY, SELL,
   };
