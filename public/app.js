@@ -538,7 +538,7 @@
     const snap = window.RANGE_SNAPSHOT;
     if (!Core.rangeSnapshotCheck(snap).ok || !snap.pairs[pair]) return null;
     const info = Core.instrument(pair);
-    return { ...Core.rangeView(pair, snap.pairs[pair].mean), pair: snap.pairs[pair], snap, info };
+    return { ...Core.rangeView(pair, snap.pairs[pair].ema), pair: snap.pairs[pair], snap, info };
   }
 
   function renderRange() {
@@ -555,21 +555,21 @@
     const ageDays = Core.snapshotAgeDays(p, nowDate());
     box.append(
       h("div", { class: "rng-two" },
-        h("div", { class: "rng-stat" }, h("span", { class: "rng-label", text: "Average daily range" }),
+        h("div", { class: "rng-stat" }, h("span", { class: "rng-label", text: "Average daily range (EMA 100)" }),
           h("div", { class: "rng-big" }, r.mean, h("small", { text: unit })),
-          h("span", { class: "rng-note", text: `${usd ? `= $${usd.mean}. ` : ""}Mean of its own last ${p.sessions} complete sessions. Median ${Core.rangeView(S.pair, p.median).mean}.` })),
+          h("span", { class: "rng-note", text: `${usd ? `= $${usd.mean}. ` : ""}Exponential average: newer days count more. The simple average of the last ${p.sessions} days is ${Core.rangeView(S.pair, p.mean).mean}.` })),
         h("div", { class: "rng-stat rng-stop" }, h("span", { class: "rng-label", text: "Average stop loss range (derived)" }),
           h("div", { class: "rng-big" }, "≈ " + r.text, h("small", { text: unit })),
           h("span", { class: "rng-note", text: `${usd ? `= $${usd.lo} to $${usd.hi}. ` : ""}${Core.STOP_PCT_LO}–${Core.STOP_PCT_HI}% of the average range. ${Core.STOP_PCT_HI}% is the upper limit: do not go above ${r.hiExact} ${unit}.` }))),
       h("p", { class: "rng-derived" }, h("b", { text: "A derived range, not a historical mean of actual stops. " }),
-        `Both ends come from the unrounded mean of the daily ranges (${r.meanUsed} ${unit} gives ${r.loExact} to ${r.hiExact} ${unit}). Shown rounded, with the upper end rounded down so it never exceeds the exact ${Core.STOP_PCT_HI}% limit.`),
+        `Both ends come from the 100-day exponential average of the daily ranges (${r.meanUsed} ${unit} gives ${r.loExact} to ${r.hiExact} ${unit}). Shown rounded, with the upper end rounded down so it never exceeds the exact ${Core.STOP_PCT_HI}% limit.`),
       h("dl", { class: "rng-facts" },
-        h("dt", { text: "Sessions" }), h("dd", { text: r.info.unit === "pips" ? `${p.sessions} complete New York 17:00 sessions` : `${p.sessions} full New York 17:00 days (daily break not counted; holidays and early closes left out)` }),
+        h("dt", { text: "EMA built from" }), h("dd", { text: `${p.ema_days} full New York 17:00 days, ${p.ema_from} to ${p.last_session}${r.info.unit === "pips" ? "" : " (daily break not counted)"}; holidays left out. The newest day counts about 2%, older days less.` }),
         r.pip ? h("dt", { text: "Pip used" }) : null, r.pip ? h("dd", { text: `1 pip = $${Number(r.pip).toFixed(2)} of price. A common convention, not checked against IC Markets.` }) : null,
-        h("dt", { text: "First to last" }), h("dd", { text: `${p.first_session} to ${p.last_session}` }),
+        h("dt", { text: "Simple average of" }), h("dd", { text: `${p.sessions} days, ${p.first_session} to ${p.last_session}` }),
         h("dt", { text: "Data ends" }), h("dd", { text: utcText(p.data_ends_utc) }),
         h("dt", { text: "Snapshot made" }), h("dd", { text: utcText(snap.generated_at_utc) }),
-        h("dt", { text: "Snapshot age" }), h("dd", { class: ageDays !== null && ageDays > Core.SNAPSHOT_OLD_DAYS ? "warn" : "", text: ageDays === null ? "unknown" : `${ageDays} day${ageDays === 1 ? "" : "s"} since its data ended. Static: it does not update by itself.` })),
+        h("dt", { text: "Snapshot age" }), h("dd", { class: ageDays !== null && ageDays > Core.SNAPSHOT_OLD_DAYS ? "warn" : "", text: ageDays === null ? "unknown" : `${ageDays} day${ageDays === 1 ? "" : "s"} since its data ended. Static: it does not update by itself. Update about once a month.` })),
       h("div", { class: "caveat" }, h("b", { text: "Read this first. " }),
         "The New York 17:00 day boundary is provisional: it is not verified as the broker's own daily boundary. The price side of the candles is unverified. This is a fixed snapshot, not live data. A daily range says how far a day usually moves. It is not the chance that any trade works out."));
   }

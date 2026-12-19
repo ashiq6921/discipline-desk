@@ -613,7 +613,7 @@
   const newsCurrencies = (sym) => (OTHER_INSTRUMENTS[sym] ? [...OTHER_INSTRUMENTS[sym].news] : pairCurrencies(sym));
   /** The journal's pip, pip-value and risk maths is for forex pairs only. */
   const journalSupports = (sym) => FX_PAIRS.includes(sym);
-  const SNAPSHOT_OLD_DAYS = 30;
+  const SNAPSHOT_OLD_DAYS = 35;   // the owner updates about once a month
   const pairLabel = (pair) => { if (OTHER_INSTRUMENTS[pair]) return OTHER_INSTRUMENTS[pair].label; const [b, q] = parsePair(pair); return b + "/" + q; };
   const DEC_RE = /^\d+(\.\d+)?$/, ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/, DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const validIso = (t) => typeof t === "string" && ISO_RE.test(t) && !isNaN(new Date(t));
@@ -624,7 +624,8 @@
     const errors = [];
     const bad = (m) => { if (errors.length < 12) errors.push(m); };
     if (!snap || typeof snap !== "object") return { ok: false, errors: ["The range snapshot is missing."] };
-    if (snap.schema !== 2 || snap.kind !== "daily_range_snapshot") bad("Unknown snapshot format.");
+    if (snap.schema !== 3 || snap.kind !== "daily_range_snapshot") bad("Unknown snapshot format.");
+    if (snap.ema_period !== 100) bad("The exponential average must be over 100 days.");
     if (snap.static !== true) bad("The snapshot must say it is static.");
     if (snap.sessions_requested !== 100) bad("The snapshot is not a 100-session snapshot.");
     if (snap.boundary !== "ny17" || snap.boundary_provisional !== true) bad("The New York 17:00 boundary must be marked provisional.");
@@ -637,9 +638,10 @@
       const p = pairs[k];
       if (!p || typeof p !== "object") { bad(`${k} is missing.`); continue; }
       if (p.sessions !== 100) bad(`${k}: ${p.sessions} sessions, not 100.`);
-      for (const f of ["mean", "median"]) {
+      for (const f of ["ema", "mean", "median"]) {
         if (typeof p[f] !== "string" || !DEC_RE.test(p[f]) || num(p[f]).n === 0n) bad(`${k}: ${f} is not a positive number.`);
       }
+      if (!Number.isInteger(p.ema_days) || p.ema_days < 200 || !validDay(p.ema_from)) bad(`${k}: too little history for the exponential average.`);
       if (!validDay(p.first_session) || !validDay(p.last_session) || p.first_session > p.last_session) bad(`${k}: bad session dates.`);
       if (!validIso(p.first_session_starts_utc) || !validIso(p.last_session_ends_utc)) bad(`${k}: bad session times.`);
       const pip = OTHER_INSTRUMENTS[k] ? null : k.endsWith("JPY") ? "0.01" : "0.0001";
